@@ -29,6 +29,11 @@
           <span>🎛️ Painel</span>
         </a>
         {% endif %}
+        {% if current_user.role in ('ADMIN', 'PCP', 'GESTAO', 'LIDER') %}
+        <a class="app-nav-link {% if request.endpoint == 'planta360_tela' %}active{% endif %}" href="{{ url_for('planta360_tela') }}">
+          <span>🏭 PLANTA 360°</span>
+        </a>
+        {% endif %}
         {# Pedido do Bruno (09/10/2026): Consulta Pedido virou também "Planejamento PCP" (aba nova com a
            programação por semana) e é a ÚNICA tela do perfil Comercial. #}
         {% if current_user.role != 'PD' %}

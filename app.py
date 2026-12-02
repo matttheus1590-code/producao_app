@@ -24,6 +24,7 @@ from sqlalchemy.orm import selectinload
 
 import logistica_api
 import seguranca
+import planta360
 import regras_prazo
 import autorizacao_faturamento as autfat
 import faturamento_realizado as fatreal
@@ -11844,6 +11845,119 @@ def _dados_faturamento_projecao(ano, mes, cliente=None, regiao=None, vendedor=No
 
 def _moeda_brl_py(valor):
     return "R$ " + "{:,.2f}".format(valor or 0).replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+_PLANTA_CACHE = {"t": 0.0, "dados": None}
+_PLANTA_CACHE_SEGUNDOS = 60
+
+
+def _planta360_dados(forcar=False):
+    """Status de cada área da PLANTA 360° (Bruno, 02/12/2026), reaproveitando as fontes que já existem:
+    Estações (fila / em produção / atrasados), Expedição (parados), Qualidade (RNCs), P&D (projetos) e PCP
+    (itens atrasados no plano). Cache de 60 s (o JSON é consultado por vários usuários e roda no Render)."""
+    import time as _time
+    agora = _time.time()
+    if not forcar and _PLANTA_CACHE["dados"] is not None and agora - _PLANTA_CACHE["t"] < _PLANTA_CACHE_SEGUNDOS:
+        return _PLANTA_CACHE["dados"]
+    hoje = date.today()
+    areas = {}
+
+    def _area(a, abertos, atrasados, metricas, link, url_texto="Abrir módulo", extra=None):
+        st = planta360.classificar(abertos, atrasados)
+        areas[a["id"]] = {"id": a["id"], "rotulo": a["rotulo"], "status": st, "status_rotulo": planta360.STATUS_ROTULO[st],
+                          "abertos": int(abertos or 0), "atrasados": int(atrasados or 0),
+                          "pct_atraso": round(100.0 * atrasados / abertos, 1) if abertos else 0.0,
+                          "metricas": metricas, "url": link, "url_texto": url_texto, **(extra or {})}
+
+    def _sem_dados(a, link):
+        areas[a["id"]] = {"id": a["id"], "rotulo": a["rotulo"], "status": "sem_dados", "status_rotulo": "Sem dados",
+                          "abertos": 0, "atrasados": 0, "pct_atraso": 0.0, "metricas": [], "url": link, "url_texto": "Abrir módulo"}
+
+    # --- estações: duas consultas agrupadas para todas
+    por_estacao, atrasados_est, erro_est = {}, {}, False
+    try:
+        for est, st, n in (db.session.query(ItemPedido.estacao, ItemPedido.status_producao, func.count(ItemPedido.id))
+                           .filter(ItemPedido.status_producao != "FINALIZADO").group_by(ItemPedido.estacao, ItemPedido.status_producao).all()):
+            d = por_estacao.setdefault(est or "", {"fila": 0, "producao": 0})
+            d["fila" if st == "PENDENTE" else "producao"] += n
+        for est, n in (db.session.query(ItemPedido.estacao, func.count(ItemPedido.id))
+                       .filter(regras_prazo.sql_item_atrasado_plano(ItemPedido, hoje)).group_by(ItemPedido.estacao).all()):
+            atrasados_est[est or ""] = n
+    except Exception:
+        current_app.logger.exception("Planta 360: falha ao ler estações")
+        erro_est = True
+
+    for a in planta360.AREAS:
+        if a["fonte"] != "estacao":
+            continue
+        link = url_for("estacao_kanban", nome=a["estacao"])
+        if erro_est:
+            _sem_dados(a, link)
+            continue
+        d = por_estacao.get(a["estacao"], {"fila": 0, "producao": 0})
+        atr = atrasados_est.get(a["estacao"], 0)
+        _area(a, d["fila"] + d["producao"], atr,
+              [{"rot": "Na fila", "valor": d["fila"]}, {"rot": "Em produção", "valor": d["producao"]},
+               {"rot": "Atrasados", "valor": atr, "alerta": atr > 0}], link, "Abrir Kanban da estação")
+
+    por_id = {a["id"]: a for a in planta360.AREAS}
+
+    # --- PCP: todos os itens em aberto no plano
+    try:
+        abertos = sum(d["fila"] + d["producao"] for d in por_estacao.values())
+        atr = sum(atrasados_est.values())
+        if erro_est:
+            raise RuntimeError("sem estações")
+        sem_prev = (ItemPedido.query.filter(ItemPedido.status_producao != "FINALIZADO", ItemPedido.liberacao_prevista.is_(None)).count())
+        _area(por_id["pcp"], abertos, atr,
+              [{"rot": "Itens em aberto", "valor": abertos}, {"rot": "Liberação vencida", "valor": atr, "alerta": atr > 0},
+               {"rot": "Sem data prevista", "valor": sem_prev}], url_for("programacao_semana"), "Abrir Programação")
+    except Exception:
+        current_app.logger.exception("Planta 360: falha no PCP")
+        _sem_dados(por_id["pcp"], url_for("programacao_semana"))
+
+    # --- Expedição e Logística: parados no Kanban de Expedição
+    try:
+        kp = _kanban_parados_expedicao({})
+        cols = {c["chave"]: c["total"] for c in kp["colunas"]}
+        total = kp["kpis"][0]["valor"]
+        vermelhos, amarelos = cols.get("vermelho", 0), cols.get("amarelo", 0)
+        _area(por_id["expedicao"], total, vermelhos + amarelos,
+              [{"rot": "Parados na expedição", "valor": total}, {"rot": "Críticos (5 d ou +)", "valor": vermelhos, "alerta": vermelhos > 0},
+               {"rot": "Sem NF (faturar)", "valor": kp["kpis"][5]["valor"]}],
+              url_for("gestao_operacao_kanban_expedicao"), "Abrir Kanban de Expedição")
+    except Exception:
+        current_app.logger.exception("Planta 360: falha na expedição")
+        _sem_dados(por_id["expedicao"], url_for("gestao_operacao_kanban_expedicao"))
+
+    # --- Qualidade: RNCs abertas e com ação corretiva vencida
+    try:
+        abertas = RncQualidade.query.filter(or_(RncQualidade.status_geral.is_(None), RncQualidade.status_geral.in_(RNC_STATUS_GERAL_ABERTOS)))
+        n_ab = abertas.count()
+        venc = abertas.filter(RncQualidade.prazo_acao_corretiva.isnot(None), RncQualidade.prazo_acao_corretiva < hoje).count()
+        _area(por_id["qualidade"], n_ab, venc,
+              [{"rot": "RNCs abertas", "valor": n_ab}, {"rot": "Ação corretiva vencida", "valor": venc, "alerta": venc > 0}],
+              url_for("qualidade_dashboard"), "Abrir Qualidade")
+    except Exception:
+        current_app.logger.exception("Planta 360: falha na qualidade")
+        _sem_dados(por_id["qualidade"], url_for("qualidade_dashboard"))
+
+    # --- P&D: projetos ativos e atrasados
+    try:
+        pd_ = _dashboard_pd()
+        _area(por_id["pd"], pd_["ativos"], pd_["atrasados"],
+              [{"rot": "Projetos ativos", "valor": pd_["ativos"]}, {"rot": "Atrasados", "valor": pd_["atrasados"], "alerta": pd_["atrasados"] > 0},
+               {"rot": "Concluídos", "valor": pd_["concluidos"]}], url_for("pd_dashboard"), "Abrir P&D")
+    except Exception:
+        current_app.logger.exception("Planta 360: falha no P&D")
+        _sem_dados(por_id["pd"], url_for("pd_dashboard"))
+
+    contagem = {k: sum(1 for x in areas.values() if x["status"] == k) for k in ("normal", "atencao", "critico", "sem_dados")}
+    dados = {"areas": [areas[a["id"]] for a in planta360.AREAS if a["id"] in areas], "contagem": contagem,
+             "geral": planta360.pior_status(*[x["status"] for x in areas.values()]),
+             "atualizado_em": datetime.now().strftime("%d/%m/%Y %H:%M"), "limite_critico_pct": planta360.LIMITE_CRITICO_PCT}
+    _PLANTA_CACHE["t"], _PLANTA_CACHE["dados"] = agora, dados
+    return dados
 
 
 def _meses_do_periodo(periodo, ano, mes, hoje=None):
@@ -25067,6 +25181,21 @@ def register_routes(app):
     def faturamento_mes_json():
         ano, mes = _ano_mes_args()
         return jsonify(_faturamento_detalhe_mes(ano, mes))
+
+    @app.route("/planta-360")
+    @login_required
+    def planta360_tela():
+        """PLANTA 360° (Bruno, 02/12/2026): a fábrica em 3D isométrico, cada área clicável e com status."""
+        if current_user.role not in planta360.PAPEIS_COM_ACESSO:
+            abort(403)
+        return render_template("planta360.html", dados=_planta360_dados())
+
+    @app.route("/planta-360/status.json")
+    @login_required
+    def planta360_status():
+        if current_user.role not in planta360.PAPEIS_COM_ACESSO:
+            abort(403)
+        return jsonify(_planta360_dados(forcar=request.args.get("forcar") == "1"))
 
     @app.route("/faturamento/cenarios.json")
     @login_required

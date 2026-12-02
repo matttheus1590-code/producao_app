@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% block title %}PLANTA 360° · 4Pipe{% endblock %}
+
+{% block content %}
+<style>
+  .p360-raiz { position: relative; background: #fff; border: 1px solid #dbe3ee; border-radius: 14px; overflow: hidden; box-shadow: 0 2px 10px rgba(20,40,80,.06); }
+  .p360-raiz:fullscreen { border-radius: 0; border: 0; }
+  .p360-topo { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: .7rem 1rem; border-bottom: 1px solid #e6ecf4; background: #fbfcfe; }
+  .p360-titulo { margin: 0; font-size: 1.15rem; font-weight: 700; color: #16305c; letter-spacing: .02em; }
+  .p360-sub { font-size: .78rem; color: #64748b; }
+  .p360-chips { display: flex; gap: .4rem; flex-wrap: wrap; margin-left: auto; align-items: center; }
+  .p360-chip { display: inline-flex; align-items: center; gap: .35rem; font-size: .8rem; font-weight: 600; color: #334155; background: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 999px; padding: .2rem .65rem; }
+  .p360-chip i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .p360-ctrl { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
+  .p360-ctrl .btn { font-size: .8rem; padding: .25rem .6rem; }
+  .p360-atualizado { font-size: .75rem; color: #64748b; }
+
+  .p360-stage { position: relative; height: clamp(440px, calc(100vh - 230px), 860px); background: radial-gradient(ellipse at 50% 35%, #f9fbff 0%, #e8eef7 70%, #dde6f2 100%); touch-action: none; user-select: none; }
+  .p360-raiz:fullscreen .p360-stage { height: calc(100vh - 62px); }
+  .p360-canvas, .p360-canvas canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .p360-labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .p360-label { position: absolute; left: 0; top: 0; display: inline-flex; align-items: center; gap: .35rem; white-space: nowrap; pointer-events: auto; cursor: pointer;
+    font-size: .74rem; font-weight: 700; color: #1e293b; background: rgba(255,255,255,.92); border: 1px solid #cbd5e1; border-radius: 999px; padding: .15rem .55rem .15rem .4rem; box-shadow: 0 2px 6px rgba(15,35,70,.15); transition: background .12s, box-shadow .12s; will-change: transform; }
+  .p360-label .p360-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; background: #8b97a8; }
+  .p360-label.st-critico .p360-dot { animation: p360pulse 1.2s infinite; }
+  .p360-label.hover { background: #fff; box-shadow: 0 0 0 2px #1f5fbf, 0 4px 12px rgba(15,35,70,.25); z-index: 3; }
+  @keyframes p360pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(224,59,59,.6); } 50% { box-shadow: 0 0 0 5px rgba(224,59,59,0); } }
+  @media (prefers-reduced-motion: reduce) { .p360-label.st-critico .p360-dot { animation: none; } }
+
+  .p360-tip { position: absolute; z-index: 5; width: 250px; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; padding: .7rem .8rem; box-shadow: 0 10px 28px rgba(15,35,70,.22); display: none; pointer-events: none; font-size: .82rem; }
+  .p360-tip.on { display: block; }
+  .p360-tip.fixo { pointer-events: auto; left: 50% !important; top: auto !important; bottom: 12px; transform: translateX(-50%); width: min(92%, 340px); }
+  .p360-tip-h { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-bottom: .35rem; }
+  .p360-tip-h b { font-size: .92rem; color: #16305c; }
+  .p360-badge { display: inline-block; font-size: .68rem; font-weight: 700; color: #fff; padding: .1rem .5rem; border-radius: 999px; white-space: nowrap; }
+  .p360-met { list-style: none; margin: 0; padding: 0; }
+  .p360-met li { display: flex; justify-content: space-between; gap: .6rem; padding: .18rem 0; border-bottom: 1px dashed #e5eaf2; color: #475569; }
+  .p360-met li:last-child { border-bottom: 0; }
+  .p360-met li b { color: #0f172a; }
+  .p360-met li.alerta b { color: #c62828; }
+  .p360-tip-f { margin-top: .4rem; font-size: .72rem; color: #1f5fbf; font-weight: 600; }
+  .p360-tip-vazio { color: #94a3b8; font-size: .8rem; }
+
+  .p360-dica { position: absolute; left: 12px; bottom: 10px; font-size: .72rem; color: #64748b; background: rgba(255,255,255,.8); border-radius: 8px; padding: .2rem .55rem; pointer-events: none; }
+  .p360-lista { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .8rem; padding: 1rem; background: #f6f8fc; }
+  .p360-card { background: #fff; border: 1px solid #dbe3ee; border-radius: 12px; padding: .8rem .9rem; display: flex; flex-direction: column; gap: .5rem; }
+  .p360-card-h { display: flex; align-items: center; gap: .45rem; }
+  .p360-card-h b { color: #16305c; flex: 1; }
+  .p360-card .p360-dot { width: 10px; height: 10px; border-radius: 50%; }
+  .p360-aviso { margin: 0; padding: .6rem 1rem; background: #fff8e1; color: #7a5b00; font-size: .82rem; border-bottom: 1px solid #f3e3a8; }
+  .p360-rodape { padding: .5rem 1rem; font-size: .74rem; color: #64748b; border-top: 1px solid #e6ecf4; background: #fbfcfe; }
+
+  @media (max-width: 768px) {
+    .p360-chips { margin-left: 0; }
+    .p360-dica { display: none; }
+    .p360-stage { height: clamp(380px, 62vw, 520px); }
+    .p360-label { font-size: .66rem; padding: .1rem .4rem .1rem .3rem; }
+  }
+</style>
+
+<div class="p360-raiz" id="p360Raiz">
+  <div class="p360-topo">
+    <div>
+      <h1 class="p360-titulo">🏭 PLANTA 360°</h1>
+      <div class="p360-sub">Visão panorâmica da fábrica · status calculado com os dados reais do sistema</div>
+    </div>
+    <div class="p360-chips">
+      <span class="p360-chip"><i style="background:#2fa36b"></i>Normal <b id="p360CntNormal">0</b></span>
+      <span class="p360-chip"><i style="background:#f0a500"></i>Atenção <b id="p360CntAtencao">0</b></span>
+      <span class="p360-chip"><i style="background:#e03b3b"></i>Crítico <b id="p360CntCritico">0</b></span>
+      <span class="p360-chip" id="p360ChipSemDados" style="display:none"><i style="background:#8b97a8"></i>Sem dados <b id="p360CntSemDados">0</b></span>
+    </div>
+    <div class="p360-ctrl">
+      <div class="btn-group" role="group" aria-label="Modo de visualização">
+        <button type="button" class="btn btn-outline-primary active" data-visao="3d">3D</button>
+        <button type="button" class="btn btn-outline-primary" data-visao="lista">Lista</button>
+      </div>
+      <button type="button" class="btn btn-outline-secondary" id="p360Reset" title="Voltar a câmera ao enquadramento inicial">⟲ Reenquadrar</button>
+      <button type="button" class="btn btn-outline-secondary" id="p360Tela" title="Tela cheia">⛶</button>
+      <button type="button" class="btn btn-outline-secondary" id="p360Atualizar" title="Recalcular agora">↻</button>
+      <span class="p360-atualizado" id="p360Atualizado"></span>
+    </div>
+  </div>
+
+  <p class="p360-aviso" id="p360SemWebgl" style="display:none">Seu navegador/aparelho não conseguiu abrir a visão 3D. Use a visão em lista abaixo — ela leva aos mesmos módulos.</p>
+
+  <div id="p360Cena">
+    <div class="p360-stage" id="p360Stage">
+      <div class="p360-canvas"></div>
+      <div class="p360-labels"></div>
+      <div class="p360-tip" id="p360Tip"></div>
+      <div class="p360-dica">Arraste para girar · roda do mouse para zoom · botão direito para mover · clique numa área para abrir o módulo</div>
+    </div>
+  </div>
+  <div class="p360-lista" id="p360Lista" style="display:none"></div>
+
+  <div class="p360-rodape">
+    Regra de status: <b>Normal</b> = nada atrasado · <b>Atenção</b> = há itens atrasados · <b>Crítico</b> = mais de {{ dados.limite_critico_pct|int }}% da fila atrasada. Dados reais, atualizados a cada minuto. Estoques e Manutenção ainda não fazem parte desta visão.
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  window.PLANTA360 = {{ {"dados": dados, "urlStatus": url_for('planta360_status')}|tojson }};
+</script>
+<script type="importmap">
+{ "imports": {
+    "three": "{{ url_for('static', filename='vendor/three/three.module.min.js') }}?v={{ ASSET_V }}",
+    "three/addons/": "{{ url_for('static', filename='vendor/three/') }}"
+} }
+</script>
+<script type="module" src="{{ url_for('static', filename='js/planta360.js') }}?v={{ ASSET_V }}"></script>
+{% endblock %}

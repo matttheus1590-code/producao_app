@@ -1,0 +1,469 @@
+/* PLANTA 360° — cena 3D isométrica da fábrica (Bruno, 02/12/2026).
+   Tudo é montado por código (sem modelos/imagens externas): galpões, máquinas, estoques, corredor e veículos.
+   Os mesmos ids de planta360.py ligam cada área ao status e ao módulo que ela abre. */
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/OrbitControls.js";
+
+const CFG = window.PLANTA360 || {};
+const ESTADO = { dados: {}, hover: null, fixo: null, paradoArrasto: false };
+const COR_STATUS = { normal: 0x2fa36b, atencao: 0xf0a500, critico: 0xe03b3b, sem_dados: 0x8b97a8 };
+const CSS_STATUS = { normal: "#2fa36b", atencao: "#f0a500", critico: "#e03b3b", sem_dados: "#8b97a8" };
+const ROT_STATUS = { normal: "Normal", atencao: "Atenção", critico: "Crítico", sem_dados: "Sem dados" };
+const stage = document.getElementById("p360Stage");
+const reduzMovimento = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const celular = window.matchMedia && window.matchMedia("(max-width: 768px)").matches;
+
+/* ------------------------------------------------------------------ dados / lista / legenda */
+function aplicarDados(d) {
+  if (!d || !d.areas) return;
+  ESTADO.dados = {};
+  d.areas.forEach(a => { ESTADO.dados[a.id] = a; });
+  const c = d.contagem || {};
+  document.getElementById("p360CntNormal").textContent = c.normal || 0;
+  document.getElementById("p360CntAtencao").textContent = c.atencao || 0;
+  document.getElementById("p360CntCritico").textContent = c.critico || 0;
+  const sd = document.getElementById("p360ChipSemDados");
+  if (sd) { sd.style.display = c.sem_dados ? "" : "none"; document.getElementById("p360CntSemDados").textContent = c.sem_dados || 0; }
+  document.getElementById("p360Atualizado").textContent = "Atualizado às " + (d.atualizado_em || "").split(" ").pop();
+  renderLista();
+  if (cena.pronta) atualizarCena();
+}
+function esc(t) { return String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+function metricasHtml(a) {
+  return (a.metricas || []).map(m => `<li class="${m.alerta ? "alerta" : ""}"><span>${esc(m.rot)}</span><b>${esc(m.valor)}</b></li>`).join("");
+}
+function renderLista() {
+  const box = document.getElementById("p360Lista");
+  if (!box) return;
+  box.innerHTML = Object.values(ESTADO.dados).map(a => `
+    <div class="p360-card st-${a.status}">
+      <div class="p360-card-h"><span class="p360-dot" style="background:${CSS_STATUS[a.status]}"></span><b>${esc(a.rotulo)}</b><span class="p360-badge" style="background:${CSS_STATUS[a.status]}">${esc(a.status_rotulo)}</span></div>
+      <ul class="p360-met">${metricasHtml(a)}</ul>
+      <a class="btn btn-outline-primary btn-sm" href="${esc(a.url)}">${esc(a.url_texto)} →</a>
+    </div>`).join("");
+}
+
+/* ------------------------------------------------------------------ layout das áreas (esboço do Bruno) */
+/* cx/cz = centro, w = largura (x), d = profundidade (z) */
+const LAYOUT = {
+  projeto_especial: { cx: -16, cz: -17.5, w: 20, d: 9, curto: "Projetos Especiais" },
+  corte:            { cx: -16, cz: -8.5, w: 20, d: 9, curto: "Corte de Espuma" },
+  espumagem:        { cx: -16, cz: 0.5, w: 20, d: 9, curto: "Espumagem" },
+  qualidade:        { cx: -21, cz: 9.5, w: 10, d: 9, curto: "Qualidade" },
+  expedicao:        { cx: -11, cz: 9.5, w: 10, d: 9, curto: "Expedição" },
+  metalmecanica:    { cx: 9.33, cz: -16, w: 6.67, d: 12, curto: "Metalmecânica" },
+  pig_mandril:      { cx: 16, cz: -16, w: 6.67, d: 12, curto: "PIG Mandril" },
+  borracha:         { cx: 22.67, cz: -16, w: 6.67, d: 12, curto: "Borracha" },
+  silicone:         { cx: 16, cz: -5, w: 20, d: 10, curto: "Silicone" },
+  pu:               { cx: 16, cz: 7, w: 20, d: 14, curto: "PU" },
+  pcp:              { cx: -21, cz: 24, w: 10, d: 12, curto: "PCP" },
+  pd:               { cx: -11, cz: 24, w: 10, d: 12, curto: "P&D" },
+};
+
+/* ------------------------------------------------------------------ cena */
+const cena = { pronta: false, areas: {}, moveis: [], hits: [], labels: {} };
+let renderer, scene, camera, controls, raycaster;
+const mats = {};
+function mat(cor, o = {}) {
+  const k = cor + JSON.stringify(o);
+  if (!mats[k]) mats[k] = new THREE.MeshStandardMaterial({ color: cor, roughness: o.rough ?? 0.85, metalness: o.metal ?? 0.05, transparent: o.op != null, opacity: o.op ?? 1, emissive: o.emi ?? 0x000000, emissiveIntensity: o.emi ? 0.6 : 0 });
+  return mats[k];
+}
+function box(g, w, h, d, x, y, z, cor, o = {}) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(cor, o));
+  m.position.set(x, y + h / 2, z); m.castShadow = o.sombra !== false; m.receiveShadow = true; g.add(m); return m;
+}
+function cyl(g, r, h, x, y, z, cor, o = {}) {
+  const m = new THREE.Mesh(new THREE.CylinderGeometry(o.rt ?? r, r, h, o.seg ?? 18), mat(cor, o));
+  m.position.set(x, y + h / 2, z); m.castShadow = true; m.receiveShadow = true;
+  if (o.rx) m.rotation.x = o.rx; if (o.rz) m.rotation.z = o.rz;
+  if (o.rx || o.rz) m.position.y = y + r;       // deitado: apoia pelo raio
+  g.add(m); return m;
+}
+function torus(g, r, t, x, y, z, cor) {
+  const m = new THREE.Mesh(new THREE.TorusGeometry(r, t, 8, 20), mat(cor)); m.rotation.x = Math.PI / 2;
+  m.position.set(x, y, z); m.castShadow = true; g.add(m); return m;
+}
+function pessoa(g, x, z, cor = 0x1f5fbf, capacete = 0xf2c230) {
+  const corpo = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.55, 3, 8), mat(cor)); corpo.position.set(x, 0.65, z); corpo.castShadow = true; g.add(corpo);
+  const cab = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), mat(capacete)); cab.position.set(x, 1.22, z); cab.castShadow = true; g.add(cab);
+  return corpo;
+}
+function paleteComCaixas(g, x, z, n = 2, cor = 0xc89b63, escala = 1) {
+  box(g, 1.2 * escala, 0.14, 1.2 * escala, x, 0.2, z, 0x9b7a4b);
+  for (let i = 0; i < n; i++) box(g, 1.05 * escala, 0.6 * escala, 1.05 * escala, x, 0.34 + i * 0.6 * escala, z, cor);
+}
+function arvore(x, z, s = 1) {
+  const t = new THREE.Group(); t.position.set(x, 0, z);
+  cyl(t, 0.18 * s, 1 * s, 0, 0, 0, 0x7a5a3a);
+  const c = new THREE.Mesh(new THREE.ConeGeometry(0.9 * s, 2.2 * s, 8), mat(0x4aa56b)); c.position.y = 1.9 * s; c.castShadow = true; t.add(c);
+  const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.7 * s, 1.6 * s, 8), mat(0x5bb97b)); c2.position.y = 2.9 * s; c2.castShadow = true; t.add(c2);
+  scene.add(t);
+}
+
+function parede(x1, z1, x2, z2, h, cor = 0xffffff, esp = 0.3) {
+  const w = Math.abs(x2 - x1) || esp, d = Math.abs(z2 - z1) || esp;
+  const m = box(scene, w, h, d, (x1 + x2) / 2, 0.2, (z1 + z2) / 2, cor, { rough: 0.9 }); m.castShadow = true; return m;
+}
+
+/* ---- veículos ---- */
+function caminhao(cor = 0x1f5fbf) {
+  const g = new THREE.Group();
+  box(g, 5.2, 2.5, 2.4, -1.2, 0.5, 0, 0xf4f6f9);                  // baú
+  box(g, 5.2, 0.5, 2.45, -1.2, 0.55, 0, cor, { sombra: false });  // faixa
+  box(g, 1.7, 1.9, 2.3, 2.1, 0.5, 0, cor);                          // cabine
+  box(g, 0.1, 0.8, 2.0, 2.98, 1.4, 0, 0xbfd9f2, { rough: 0.2 });  // para-brisa
+  for (const [x, z] of [[-3, 1.2], [-3, -1.2], [-1.5, 1.2], [-1.5, -1.2], [2.3, 1.2], [2.3, -1.2]]) cyl(g, 0.45, 0.4, x, 0, z, 0x1d242d, { rx: Math.PI / 2 });
+  return g;
+}
+function empilhadeira() {
+  const g = new THREE.Group();
+  box(g, 1.7, 0.7, 1.1, 0, 0.3, 0, 0xf2c230);
+  box(g, 0.9, 1.0, 1.0, -0.3, 1.0, 0, 0xf2c230, { op: 0.35 });
+  box(g, 0.14, 1.9, 0.9, 0.95, 0.2, 0, 0x2d3640);
+  box(g, 0.8, 0.08, 0.14, 1.25, 0.28, 0.3, 0x2d3640); box(g, 0.8, 0.08, 0.14, 1.25, 0.28, -0.3, 0x2d3640);
+  for (const [x, z] of [[-0.5, 0.55], [-0.5, -0.55], [0.55, 0.55], [0.55, -0.55]]) cyl(g, 0.28, 0.22, x, 0, z, 0x1d242d, { rx: Math.PI / 2 });
+  return g;
+}
+
+/* ---- conteúdo de cada área (coordenadas locais, centro em 0,0) ---- */
+const CONSTRUTORES = {
+  projeto_especial(g, w, d) {
+    for (const x of [-7, -2, 3]) { box(g, 3.6, 0.9, 1.4, x, 0.2, 2.6, 0xd9dee5); box(g, 3.6, 0.1, 1.4, x, 1.1, 2.6, 0x1f5fbf); }
+    cyl(g, 0.9, 7, -6, 0.2, -1.8, 0xb7c2d0, { rz: Math.PI / 2, seg: 24 }); cyl(g, 0.9, 7, 2, 0.2, -1.8, 0xb7c2d0, { rz: Math.PI / 2, seg: 24 });
+    for (const x of [-8.5, -3.5, 5.5]) box(g, 0.4, 0.5, 1.6, x, 0.2, -1.8, 0x6b7787);
+    // ponte rolante
+    for (const x of [-9, 9]) box(g, 0.35, 4.2, 0.35, x, 0.2, -3.4, 0x2f4a73);
+    for (const x of [-9, 9]) box(g, 0.35, 4.2, 0.35, x, 0.2, 3.6, 0x2f4a73);
+    box(g, 18.6, 0.4, 0.4, 0, 4.3, -3.4, 0xf2c230); box(g, 18.6, 0.4, 0.4, 0, 4.3, 3.6, 0xf2c230);
+    const ponte = box(g, 0.5, 0.4, 7.4, 1.5, 4.3, 0.1, 0xf2c230); ponte.name = "ponte";
+    box(g, 0.5, 1.2, 0.5, 1.5, 3.2, 0.1, 0x2d3640);
+    paleteComCaixas(g, 8, -2.5, 2); paleteComCaixas(g, 8, 0, 1, 0xd8b078);
+    pessoa(g, -4.5, 0.6, 0x1f5fbf);
+  },
+  corte(g, w, d) {
+    for (let r = 0; r < 2; r++) for (let i = 0; i < 4; i++) box(g, 2.1, 1.5, 1.7, -8.5 + i * 2.3, 0.2, -2.8 + r * 2.1, i % 2 ? 0xf3e7a6 : 0xf8efbd);
+    box(g, 9, 0.9, 2.6, 3, 0.2, 2, 0xcfd6df);                                              // mesa de corte
+    box(g, 9, 0.12, 2.6, 3, 1.1, 2, 0x2f4a73);
+    box(g, 0.5, 1.7, 3.4, 4.2, 0.2, 2, 0x1f5fbf);                                          // ponte da serra
+    box(g, 0.6, 0.35, 3.4, 4.2, 1.85, 2, 0x2f4a73);
+    box(g, 0.08, 1.0, 2.7, 4.2, 0.9, 2, 0xdfe8f2, { metal: 0.6 });                         // lâmina
+    for (let i = 0; i < 3; i++) box(g, 1.7, 0.45, 1.3, 8 + (i % 2) * 0.1, 0.2 + i * 0.45, -2.5, 0xf8efbd);
+    pessoa(g, 0.5, 3.6, 0x1f5fbf);
+  },
+  espumagem(g, w, d) {
+    for (const x of [-5.5, 0.5]) { box(g, 5, 0.8, 3.2, x, 0.2, 1.2, 0xcfd6df); box(g, 4.6, 0.25, 2.8, x, 1.0, 1.2, 0x1f5fbf); box(g, 4.4, 0.5, 2.6, x, 1.25, 1.2, 0x3f7fe0, { op: 0.8 }); }
+    for (const x of [6.4, 8.2]) { cyl(g, 0.9, 3.2, x, 0.2, -2, 0xdfe5ec, { seg: 20 }); cyl(g, 0.9, 0.3, x, 3.4, -2, 0x1f5fbf, { seg: 20 }); }
+    box(g, 4.2, 0.08, 0.1, 7.3, 3.2, -2, 0x9aa7b8);
+    for (let i = 0; i < 3; i++) box(g, 1.8, 1.4, 1.6, -8.5 + i * 2, 0.2, -2.8, 0xf8efbd);
+    for (const x of [-8.4, -6.4]) paleteComCaixas(g, x, 3.4, 1, 0xf3e7a6);
+    pessoa(g, -2.5, -1.3, 0x1f5fbf);
+  },
+  expedicao(g, w, d) {
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) paleteComCaixas(g, -3.6 + i * 1.6, -2.8 + j * 1.5, 2 + ((i + j) % 2), (i + j) % 2 ? 0xc89b63 : 0xd8b078);
+    for (let i = 0; i < 3; i++) box(g, 0.4, 1.8, 0.12, 4.4, 0.2, -2.8 + i * 2.8, 0x2d3640);   // portas de doca
+    for (let i = 0; i < 3; i++) box(g, 0.5, 0.12, 2, 4.6, 0.2, -2.8 + i * 2.8, 0xf2c230);
+    box(g, 0.9, 0.5, 5.2, 0.5, 0.2, 0.3, 0x6b7787); box(g, 0.9, 0.08, 5.2, 0.5, 0.7, 0.3, 0xdfe5ec);   // esteira
+    pessoa(g, -1.4, 3, 0xf26b21); pessoa(g, 2.3, -2.5, 0xf26b21);
+    const f = empilhadeira(); f.position.set(-2.5, 0.2, 2.8); f.name = "empilhadeiraInterna"; g.add(f);
+    cena.moveis.push({ obj: f, tipo: "vaiVem", eixo: "x", ini: -3.6, fim: 1.6, vel: 0.5, base: f.position.clone(), fase: 1 });
+  },
+  qualidade(g, w, d) {
+    for (let i = 0; i < 2; i++) { box(g, 3.4, 0.9, 1.3, -1.8, 0.2, -2.8 + i * 2.6, 0xeef2f6); box(g, 3.4, 0.08, 1.3, -1.8, 1.1, -2.8 + i * 2.6, 0xffffff); box(g, 0.1, 0.55, 0.8, -1.8, 1.18, -2.8 + i * 2.6, 0x2d3640); box(g, 0.05, 0.4, 0.7, -1.74, 1.28, -2.8 + i * 2.6, 0x5bd0ff, { emi: 0x2fa3ff }); }
+    box(g, 3, 0.8, 2.2, 2.3, 0.2, 1.2, 0x59636f);                                            // granito da MMC
+    box(g, 0.3, 1.6, 0.3, 1.1, 1.0, 1.2, 0xdfe5ec); box(g, 0.3, 1.6, 0.3, 3.5, 1.0, 1.2, 0xdfe5ec); box(g, 2.7, 0.25, 0.3, 2.3, 2.45, 1.2, 0xdfe5ec);
+    cyl(g, 0.45, 5, 2.2, 1.0, -2.6, 0xb7c2d0, { rz: Math.PI / 2 });
+    box(g, 0.5, 0.5, 0.5, 0.2, 0.2, 3.3, 0x1f5fbf);
+    pessoa(g, -0.4, 0.6, 0xffffff, 0x1f5fbf);
+  },
+  metalmecanica(g, w, d) {
+    for (let i = 0; i < 2; i++) { box(g, 4.4, 0.8, 1.1, 0, 0.2, -3.6 + i * 2.6, 0x6b7787); box(g, 1.3, 1.5, 1.4, -1.7, 0.2, -3.6 + i * 2.6, 0x1f5fbf); box(g, 2.6, 0.2, 0.7, 0.4, 1.0, -3.6 + i * 2.6, 0xdfe5ec, { metal: 0.6 }); }
+    box(g, 2.2, 2.0, 2.0, -0.6, 0.2, 2.2, 0xeef2f6); box(g, 1.6, 1.0, 0.1, -0.6, 0.9, 3.25, 0x9fd3ff, { op: 0.6, rough: 0.2 });
+    box(g, 0.5, 2.1, 1.6, 2.4, 0.2, 3, 0x59636f);
+    paleteComCaixas(g, 1.6, 4.6, 1, 0x9aa7b8, 0.7);
+  },
+  pig_mandril(g, w, d) {
+    for (let i = 0; i < 3; i++) cyl(g, 0.38, 7.6, 0, 0.9 + i * 0.1, -3.5 + i * 1.3, i % 2 ? 0x3f7fe0 : 0x1f5fbf, { rz: 0, rx: Math.PI / 2, seg: 20 }).position.set(0, 0.7 + (i === 2 ? 0 : 0), -3.5 + i * 1.3);
+    box(g, 0.3, 1.1, 0.3, -2.4, 0.2, -3.9, 0x6b7787); box(g, 0.3, 1.1, 0.3, 2.4, 0.2, -3.9, 0x6b7787);
+    box(g, 4.6, 0.15, 0.3, 0, 1.3, -3.9, 0x6b7787);
+    for (let i = 0; i < 3; i++) cyl(g, 0.55, 2.4, -1.6 + i * 1.6, 0.2, 3.2, 0xb7c2d0, { seg: 20 });
+    box(g, 0.4, 3.4, 0.4, 2.6, 0.2, 0.7, 0xf2c230); box(g, 4.4, 0.3, 0.3, 0.6, 3.5, 0.7, 0xf2c230);
+    pessoa(g, -1.5, 1, 0x1f5fbf);
+  },
+  borracha(g, w, d) {
+    box(g, 2.4, 0.9, 2, -0.5, 0.2, -3.4, 0x59636f); box(g, 0.4, 2.6, 0.4, -1.4, 1.1, -3.4, 0x1f5fbf); box(g, 0.4, 2.6, 0.4, 0.4, 1.1, -3.4, 0x1f5fbf);
+    box(g, 2.4, 0.5, 1.4, -0.5, 3.1, -3.4, 0x1f5fbf); cyl(g, 0.3, 1.5, -0.5, 1.6, -3.4, 0xdfe5ec);
+    for (let i = 0; i < 5; i++) torus(g, 0.7, 0.2, -1.3, 0.35 + i * 0.4, 0.8, 0x2d3640);
+    for (let i = 0; i < 4; i++) torus(g, 0.5, 0.16, 1.2, 0.3 + i * 0.34, 1.4, 0x3a434e);
+    for (let i = 0; i < 3; i++) cyl(g, 0.5, 2.6, -1.6 + i * 1.2, 0.2, 3.6, 0x2d3640, { rz: Math.PI / 2 });
+  },
+  silicone(g, w, d) {
+    for (let i = 0; i < 3; i++) { cyl(g, 1.0, 3.0, -8 + i * 2.8, 0.2, -2.4, 0xdfe5ec, { seg: 22 }); cyl(g, 1.0, 0.3, -8 + i * 2.8, 3.2, -2.4, 0x1f5fbf, { seg: 22 }); }
+    box(g, 11.6, 0.1, 0.12, -5.6, 3.6, -2.4, 0x9aa7b8);
+    for (let i = 0; i < 2; i++) { box(g, 3.6, 2.2, 2.4, 3.4 + i * 4.2, 0.2, -2.2, 0xeef2f6); box(g, 2.8, 0.9, 0.1, 3.4 + i * 4.2, 1.0, -0.95, 0xffb26b, { emi: 0xff7a1a, op: 0.9 }); box(g, 0.9, 0.2, 0.9, 3.4 + i * 4.2, 2.4, -2.2, 0x9aa7b8); }
+    for (let i = 0; i < 3; i++) { box(g, 3, 0.18, 1.2, -7 + i * 4, 1.0, 3, 0x9aa7b8); box(g, 3, 0.18, 1.2, -7 + i * 4, 2.0, 3, 0x9aa7b8); for (const x of [-1.4, 1.4]) box(g, 0.14, 2.4, 1.2, -7 + i * 4 + x, 0.2, 3, 0x59636f); box(g, 0.8, 0.5, 0.8, -7.7 + i * 4, 1.18, 3, 0xe9eef3); box(g, 0.8, 0.5, 0.8, -6.3 + i * 4, 2.18, 3, 0xe9eef3); }
+    pessoa(g, 8.5, 2.6, 0x1f5fbf);
+  },
+  pu(g, w, d) {
+    for (let i = 0; i < 3; i++) { cyl(g, 1.1, 3.6, -8 + i * 3.2, 0.2, -4.4, 0xdfe5ec, { seg: 22 }); cyl(g, 1.1, 0.35, -8 + i * 3.2, 3.8, -4.4, 0x2f9e75, { seg: 22 }); }
+    box(g, 4.4, 2.6, 3.2, 5.2, 0.2, -4, 0xeef2f6); box(g, 3.4, 1.3, 0.1, 5.2, 0.9, -2.35, 0xffb26b, { emi: 0xff7a1a, op: 0.9 });
+    for (let i = 0; i < 5; i++) cyl(g, 0.45, 2.2, -8.5 + i * 1.1, 0.2, 0.6, 0x3f7fe0, { seg: 16 });
+    for (let i = 0; i < 4; i++) cyl(g, 0.7, 2.6, 0.5 + i * 1.7, 0.2, 0.9, 0xb7c2d0, { seg: 18 });
+    box(g, 3.4, 0.9, 2.2, 8, 0.2, 3.6, 0x59636f); cyl(g, 0.5, 5, 8, 1.2, 3.6, 0x1f5fbf, { rz: Math.PI / 2 });
+    box(g, 12, 0.14, 0.14, -3, 4.6, -4.4, 0x9aa7b8);
+    for (let i = 0; i < 3; i++) paleteComCaixas(g, -8 + i * 1.5, 4.8, 1 + (i % 2), 0xc89b63);
+    pessoa(g, -2.5, 3.2, 0x1f5fbf); pessoa(g, 3.2, 3, 0xf26b21);
+  },
+  pcp(g, w, d) {
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) {
+      box(g, 3, 0.1, 1.3, -2.8 + j * 4.4 + 0.2, 0.9, -3.8 + i * 3.4 + 0.2, 0xffffff); box(g, 0.1, 0.9, 0.1, -3.9 + j * 4.4 + 0.2, 0.2, -3.8 + i * 3.4 + 0.2, 0x9aa7b8);
+      box(g, 0.1, 0.55, 0.9, -2.8 + j * 4.4, 1.0, -3.8 + i * 3.4, 0x2d3640); box(g, 0.04, 0.4, 0.8, -2.75 + j * 4.4, 1.07, -3.8 + i * 3.4, 0x5bd0ff, { emi: 0x2fa3ff });
+      cyl(g, 0.25, 0.5, -2.2 + j * 4.4, 0.2, -3 + i * 3.4, 0x1f5fbf);
+    }
+    box(g, 0.2, 2.2, 4, 4.7, 0.2, 0, 0x2d3640); box(g, 0.1, 1.7, 3.6, 4.58, 0.45, 0, 0x2f7fe0, { emi: 0x1f5fe0 });
+    pessoa(g, 1.6, 1.2, 0x2f4a73, 0xffffff);
+  },
+  pd(g, w, d) {
+    for (let i = 0; i < 2; i++) { box(g, 4.6, 0.9, 1.4, -1.5, 0.2, -4 + i * 3, 0xeef2f6); box(g, 4.6, 0.08, 1.4, -1.5, 1.1, -4 + i * 3, 0x1f5fbf); }
+    box(g, 1.6, 1.4, 1.6, 3, 0.2, -3.3, 0xffffff); box(g, 1.3, 0.8, 0.1, 3, 0.55, -2.45, 0x9fd3ff, { op: 0.5, rough: 0.2 }); box(g, 0.6, 0.6, 0.6, 3, 1.6, -3.3, 0xf26b21);
+    box(g, 0.12, 2.0, 3.6, 4.7, 0.3, 2, 0xffffff); box(g, 0.05, 1.5, 3.2, 4.6, 0.55, 2, 0xf4f7fb);
+    cyl(g, 0.4, 3.8, -1.5, 1.2, 3.4, 0x3f7fe0, { rz: Math.PI / 2 }); box(g, 0.3, 1.1, 0.3, -2.9, 0.2, 3.4, 0x6b7787); box(g, 0.3, 1.1, 0.3, -0.1, 0.2, 3.4, 0x6b7787);
+    pessoa(g, 1.8, -0.2, 0xffffff, 0x1f5fbf);
+  },
+};
+
+/* ------------------------------------------------------------------ montagem */
+function montarCena() {
+  scene = new THREE.Scene();
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer = new THREE.WebGLRenderer({ antialias: !celular, alpha: true, powerPreference: "high-performance" });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, celular ? 1.5 : 2));
+  renderer.setSize(w, h);
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  stage.querySelector(".p360-canvas").appendChild(renderer.domElement);
+
+  camera = new THREE.OrthographicCamera(-40, 40, 40, -40, 1, 500);
+  resetarCamera(true);
+  controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true; controls.dampingFactor = 0.09; controls.screenSpacePanning = true;
+  controls.minPolarAngle = THREE.MathUtils.degToRad(18); controls.maxPolarAngle = THREE.MathUtils.degToRad(74);
+  controls.minZoom = 0.55; controls.maxZoom = 5; controls.zoomSpeed = 0.9; controls.rotateSpeed = 0.7;
+  controls.target.set(0, 0, 4); controls.update();
+  controls.addEventListener("change", () => { atualizarRotulos(); });
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb7c4d6, 1.25));
+  const sol = new THREE.DirectionalLight(0xffffff, 2.1);
+  sol.position.set(-40, 70, 35); sol.castShadow = true;
+  sol.shadow.mapSize.set(celular ? 1024 : 2048, celular ? 1024 : 2048);
+  Object.assign(sol.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 10, far: 200 });
+  sol.shadow.bias = -0.0005; sol.shadow.normalBias = 0.04;
+  scene.add(sol);
+
+  // chão, pátio e corredor
+  box(scene, 96, 0.4, 84, 0, -0.4, 4, 0xe6ebf2, { sombra: false });
+  box(scene, 14, 0.12, 64, 0, -0.02, 2, 0xc9d1dc, { sombra: false });
+  for (let z = -28; z < 34; z += 4) box(scene, 0.25, 0.04, 1.8, 0, 0.1, z, 0xf2c230, { sombra: false });
+  box(scene, 62, 0.1, 6, 0, 0, 16, 0xd5dce6, { sombra: false });
+  // pisos dos galpões
+  box(scene, 20, 0.2, 36, -16, 0, -4, 0xf6f8fb, { sombra: false }); box(scene, 20, 0.2, 36, 16, 0, -4 + 1, 0xf6f8fb, { sombra: false });
+  box(scene, 20, 0.2, 12, -16, 0, 24, 0xf6f8fb, { sombra: false });
+  // paredes — as que dão para a câmera (sul/leste) são baixas para o interior aparecer
+  const alta = 3.4, baixa = 0.55, div = 1.5;
+  parede(-26, -22, -26, 14, alta); parede(-26, -22, -6, -22, alta); parede(-26, 14, -6, 14, baixa); parede(-6, -22, -6, 14, baixa);
+  parede(6, -22, 6, 14, alta); parede(6, -22, 26, -22, alta); parede(6, 14, 26, 14, baixa); parede(26, -22, 26, 14, baixa);
+  parede(-26, 18, -26, 30, alta); parede(-26, 18, -6, 18, alta); parede(-26, 30, -6, 30, baixa); parede(-6, 18, -6, 30, baixa);
+  for (const z of [-13, -4, 5]) parede(-26, z, -6, z, div, 0xe9eef5, 0.22);
+  parede(-16, 5, -16, 14, div, 0xe9eef5, 0.22); parede(-16, 18, -16, 30, div, 0xe9eef5, 0.22);
+  for (const z of [-10, 0]) parede(6, z, 26, z, div, 0xe9eef5, 0.22);
+  for (const x of [12.67, 19.33]) parede(x, -22, x, -10, div, 0xe9eef5, 0.22);
+  // faixa azul no topo das paredes altas (identidade)
+  for (const [x1, z1, x2, z2] of [[-26, -22, -26, 14], [-26, -22, -6, -22], [6, -22, 6, 14], [6, -22, 26, -22], [-26, 18, -26, 30], [-26, 18, -6, 18]]) {
+    const m = box(scene, Math.abs(x2 - x1) || 0.34, 0.25, Math.abs(z2 - z1) || 0.34, (x1 + x2) / 2, 0.2 + alta, (z1 + z2) / 2, 0x1f5fbf, { sombra: false });
+  }
+  // árvores / paisagismo nas bordas
+  [[-34, -20], [-34, -6], [-34, 8], [-34, 22], [32, -24], [32, -8], [32, 8], [32, 22], [-2, -30], [14, 24], [22, 24], [-3, 34]].forEach(([x, z], i) => arvore(x, z, 0.9 + (i % 3) * 0.15));
+
+  // áreas
+  Object.entries(LAYOUT).forEach(([id, L]) => {
+    const g = new THREE.Group(); g.position.set(L.cx, 0.2, L.cz); scene.add(g);
+    CONSTRUTORES[id] && CONSTRUTORES[id](g, L.w, L.d);
+    const pad = new THREE.Mesh(new THREE.PlaneGeometry(L.w - 0.5, L.d - 0.5), new THREE.MeshBasicMaterial({ color: COR_STATUS.sem_dados, transparent: true, opacity: 0.18, depthWrite: false }));
+    pad.rotation.x = -Math.PI / 2; pad.position.set(L.cx, 0.24, L.cz); pad.renderOrder = 1; scene.add(pad);
+    const bordas = [];
+    for (const [bw, bd, bx, bz] of [[L.w - 0.5, 0.22, 0, -(L.d - 0.5) / 2], [L.w - 0.5, 0.22, 0, (L.d - 0.5) / 2], [0.22, L.d - 0.5, -(L.w - 0.5) / 2, 0], [0.22, L.d - 0.5, (L.w - 0.5) / 2, 0]]) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.08, bd), new THREE.MeshBasicMaterial({ color: COR_STATUS.sem_dados }));
+      b.position.set(L.cx + bx, 0.27, L.cz + bz); b.renderOrder = 2; scene.add(b); bordas.push(b);
+    }
+    const hit = new THREE.Mesh(new THREE.BoxGeometry(L.w - 0.3, 5, L.d - 0.3), new THREE.MeshBasicMaterial({ visible: false }));
+    hit.position.set(L.cx, 2.7, L.cz); hit.userData.areaId = id; scene.add(hit); cena.hits.push(hit);
+    cena.areas[id] = { grupo: g, pad, bordas, L };
+    // rótulo (HTML)
+    const el = document.createElement("div"); el.className = "p360-label"; el.dataset.id = id;
+    el.innerHTML = `<span class="p360-dot"></span><span>${esc(L.curto)}</span>`;
+    stage.querySelector(".p360-labels").appendChild(el); cena.labels[id] = el;
+    el.addEventListener("mouseenter", () => definirHover(id)); el.addEventListener("mouseleave", () => definirHover(null));
+    el.addEventListener("click", ev => { ev.stopPropagation(); cliqueArea(id, ev.pointerType === "touch" || ev.detail === 0 && celular); });
+  });
+
+  // veículos
+  const doca = caminhao(0x1f5fbf); doca.position.set(-3.1, 0.1, 9.4); doca.rotation.y = 0; scene.add(doca);
+  const t2 = caminhao(0xf26b21); t2.rotation.y = Math.PI / 2; t2.position.set(3.6, 0.1, -30); scene.add(t2);
+  cena.moveis.push({ obj: t2, tipo: "percurso", eixo: "z", ini: -32, fim: 36, vel: 3.2 });
+  const f1 = empilhadeira(); f1.position.set(-1.6, 0.1, -12); scene.add(f1);
+  cena.moveis.push({ obj: f1, tipo: "vaiVem", eixo: "z", ini: -14, fim: 5, vel: 2.2, base: f1.position.clone(), rot: true });
+  const f2 = empilhadeira(); f2.position.set(1.2, 0.1, 8); f2.rotation.y = Math.PI / 2; scene.add(f2);
+  cena.moveis.push({ obj: f2, tipo: "vaiVem", eixo: "z", ini: -2, fim: 12, vel: 1.4, base: f2.position.clone(), rot: true, fase: 2 });
+
+  window.addEventListener("resize", ajustar);
+  ajustar();
+  ligarInteracao();
+  cena.pronta = true;
+  atualizarCena();
+  atualizarRotulos();
+  laco();
+}
+
+function resetarCamera(semControles) {
+  const el = THREE.MathUtils.degToRad(35), az = THREE.MathUtils.degToRad(45), dist = 150;
+  camera.position.set(dist * Math.sin(az) * Math.cos(el), dist * Math.sin(el), 4 + dist * Math.cos(az) * Math.cos(el));
+  camera.zoom = 1; camera.lookAt(0, 0, 4); camera.updateProjectionMatrix();
+  if (!semControles && controls) { controls.target.set(0, 0, 4); controls.update(); atualizarRotulos(); }
+}
+function ajustar() {
+  const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
+  renderer.setSize(w, h);
+  const asp = w / h, meio = Math.max(26, 38 / asp);   // largura útil ~76 un.: cabe a planta inteira em tela estreita
+  camera.left = -meio * asp; camera.right = meio * asp; camera.top = meio; camera.bottom = -meio;
+  camera.updateProjectionMatrix(); atualizarRotulos();
+}
+
+/* ------------------------------------------------------------------ status, hover, rótulos */
+function corStatus(id) { const a = ESTADO.dados[id]; return a ? a.status : "sem_dados"; }
+function atualizarCena() {
+  Object.entries(cena.areas).forEach(([id, A]) => {
+    const st = corStatus(id), cor = COR_STATUS[st];
+    A.pad.material.color.setHex(cor); A.bordas.forEach(b => b.material.color.setHex(cor));
+    const el = cena.labels[id]; el.className = "p360-label st-" + st; el.querySelector(".p360-dot").style.background = CSS_STATUS[st];
+  });
+}
+function definirHover(id) {
+  if (ESTADO.hover === id) return;
+  ESTADO.hover = id;
+  Object.entries(cena.labels).forEach(([k, el]) => el.classList.toggle("hover", k === id));
+  if (renderer) renderer.domElement.style.cursor = id ? "pointer" : "grab";
+  if (!id && !ESTADO.fixo) esconderTip();
+}
+const tip = document.getElementById("p360Tip");
+function mostrarTip(id, x, y, fixo) {
+  const a = ESTADO.dados[id]; const L = LAYOUT[id];
+  const nome = a ? a.rotulo : (L ? L.curto : id), st = a ? a.status : "sem_dados";
+  tip.innerHTML = `<div class="p360-tip-h"><b>${esc(nome)}</b><span class="p360-badge" style="background:${CSS_STATUS[st]}">${ROT_STATUS[st]}</span></div>` +
+    (a && a.metricas && a.metricas.length ? `<ul class="p360-met">${metricasHtml(a)}</ul>` : `<div class="p360-tip-vazio">Sem dados disponíveis agora.</div>`) +
+    (fixo && a ? `<a class="btn btn-primary btn-sm w-100 mt-2" href="${esc(a.url)}">${esc(a.url_texto)} →</a><button type="button" class="btn btn-link btn-sm w-100" id="p360TipFechar">fechar</button>` : `<div class="p360-tip-f">Clique para abrir${a ? " · " + esc(a.url_texto) : ""}</div>`);
+  tip.classList.add("on"); tip.classList.toggle("fixo", !!fixo);
+  if (!fixo) {
+    const r = stage.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(8, Math.min(r.width - w - 8, x - r.left + 16)) + "px";
+    tip.style.top = Math.max(8, Math.min(r.height - h - 8, y - r.top + 16)) + "px";
+  } else { tip.style.left = ""; tip.style.top = ""; }
+  const f = document.getElementById("p360TipFechar"); if (f) f.onclick = () => { ESTADO.fixo = null; esconderTip(); };
+}
+function esconderTip() { tip.classList.remove("on", "fixo"); }
+const _v = new THREE.Vector3();
+function atualizarRotulos() {
+  if (!cena.pronta) return;
+  const w = stage.clientWidth, h = stage.clientHeight;
+  Object.entries(cena.labels).forEach(([id, el]) => {
+    const L = LAYOUT[id]; _v.set(L.cx, 4.3, L.cz).project(camera);
+    el.style.transform = `translate(-50%,-50%) translate(${(_v.x * 0.5 + 0.5) * w}px,${(-_v.y * 0.5 + 0.5) * h}px)`;
+  });
+}
+
+/* ------------------------------------------------------------------ interação */
+function cliqueArea(id, tocar) {
+  const a = ESTADO.dados[id];
+  if (tocar) { ESTADO.fixo = id; mostrarTip(id, 0, 0, true); return; }
+  if (a && a.url) window.location.href = a.url;
+}
+function pegarArea(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), camera);
+  const h = raycaster.intersectObjects(cena.hits, false);
+  return h.length ? h[0].object.userData.areaId : null;
+}
+function ligarInteracao() {
+  raycaster = new THREE.Raycaster();
+  const cv = renderer.domElement; let ini = null;
+  cv.style.cursor = "grab";
+  cv.addEventListener("pointerdown", e => { ini = { x: e.clientX, y: e.clientY }; cv.style.cursor = "grabbing"; });
+  cv.addEventListener("pointermove", e => {
+    if (e.pointerType === "touch" || (e.buttons && e.buttons !== 0)) return;
+    const id = pegarArea(e); definirHover(id);
+    if (id) mostrarTip(id, e.clientX, e.clientY, false); else if (!ESTADO.fixo) esconderTip();
+  });
+  cv.addEventListener("pointerleave", () => { if (!ESTADO.fixo) { definirHover(null); esconderTip(); } });
+  cv.addEventListener("pointerup", e => {
+    cv.style.cursor = ESTADO.hover ? "pointer" : "grab";
+    if (!ini) return; const moveu = Math.hypot(e.clientX - ini.x, e.clientY - ini.y) > 6; ini = null; if (moveu) return;
+    const id = pegarArea(e);
+    if (!id) { ESTADO.fixo = null; esconderTip(); return; }
+    cliqueArea(id, e.pointerType === "touch");
+  });
+}
+
+/* ------------------------------------------------------------------ animação */
+const relogio = new THREE.Clock();
+function laco() {
+  requestAnimationFrame(laco);
+  const dt = Math.min(relogio.getDelta(), 0.1), t = relogio.elapsedTime;
+  if (!reduzMovimento) cena.moveis.forEach(m => {
+    if (m.tipo === "percurso") { const p = m.obj.position; p[m.eixo] += m.vel * dt; if (p[m.eixo] > m.fim) p[m.eixo] = m.ini; }
+    else {
+      const amp = (m.fim - m.ini) / 2, c = (m.fim + m.ini) / 2, s = Math.sin(t * m.vel * 0.25 + (m.fase || 0));
+      m.obj.position[m.eixo] = c + amp * s;
+      if (m.rot) m.obj.rotation.y = (m.eixo === "z" ? (Math.cos(t * m.vel * 0.25 + (m.fase || 0)) > 0 ? Math.PI / 2 : -Math.PI / 2) : 0);
+      if (m.eixo === "x") m.obj.rotation.y = Math.cos(t * m.vel * 0.25 + (m.fase || 0)) > 0 ? 0 : Math.PI;
+    }
+  });
+  const ponte = cena.areas.projeto_especial && cena.areas.projeto_especial.grupo.getObjectByName("ponte");
+  if (ponte && !reduzMovimento) ponte.position.x = 1.5 + 6 * Math.sin(t * 0.25);
+  Object.entries(cena.areas).forEach(([id, A]) => {
+    const st = corStatus(id), hov = ESTADO.hover === id || ESTADO.fixo === id;
+    const pulso = st === "critico" && !reduzMovimento ? 0.12 * Math.sin(t * 4) : 0;
+    A.pad.material.opacity = (hov ? 0.5 : 0.18) + pulso;
+    const esc_ = hov ? 1.9 : 1; A.bordas.forEach(b => { b.scale.y = esc_; });
+  });
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+/* ------------------------------------------------------------------ início */
+function webglOk() { try { const c = document.createElement("canvas"); return !!(window.WebGLRenderingContext && (c.getContext("webgl2") || c.getContext("webgl"))); } catch (e) { return false; } }
+
+function trocarVisao(v) {
+  document.querySelectorAll("[data-visao]").forEach(b => b.classList.toggle("active", b.dataset.visao === v));
+  document.getElementById("p360Cena").style.display = v === "3d" ? "" : "none";
+  document.getElementById("p360Lista").style.display = v === "lista" ? "" : "none";
+  if (v === "3d" && cena.pronta) { ajustar(); }
+  try { localStorage.setItem("planta360Visao", v); } catch (e) {}
+}
+document.querySelectorAll("[data-visao]").forEach(b => b.addEventListener("click", () => trocarVisao(b.dataset.visao)));
+document.getElementById("p360Reset").addEventListener("click", () => resetarCamera(false));
+document.getElementById("p360Tela").addEventListener("click", () => { const el = document.getElementById("p360Raiz"); if (document.fullscreenElement) document.exitFullscreen(); else if (el.requestFullscreen) el.requestFullscreen(); });
+document.addEventListener("fullscreenchange", () => setTimeout(() => cena.pronta && ajustar(), 100));
+async function recarregar(forcar) {
+  try { const r = await fetch(CFG.urlStatus + (forcar ? "?forcar=1" : ""), { headers: { "X-Requested-With": "fetch" } }); if (r.ok) aplicarDados(await r.json()); } catch (e) {}
+}
+document.getElementById("p360Atualizar").addEventListener("click", () => recarregar(true));
+
+aplicarDados(CFG.dados);
+let visao = "3d"; try { visao = localStorage.getItem("planta360Visao") || "3d"; } catch (e) {}
+if (!webglOk()) {
+  document.getElementById("p360SemWebgl").style.display = "";
+  document.querySelector('[data-visao="3d"]').style.display = "none";
+  trocarVisao("lista");
+} else {
+  try { montarCena(); trocarVisao(visao === "lista" ? "lista" : "3d"); }
+  catch (e) { console.error(e); document.getElementById("p360SemWebgl").style.display = ""; trocarVisao("lista"); }
+}
+setInterval(() => { if (!document.hidden) recarregar(false); }, 60000);
