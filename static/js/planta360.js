@@ -44,20 +44,24 @@ function renderLista() {
 }
 
 /* ------------------------------------------------------------------ layout das áreas (esboço do Bruno) */
-/* cx/cz = centro, w = largura (x), d = profundidade (z) */
+/* UM galpão só, com corredor central (foto do Bruno): x = largura, z = comprimento (o fundo é z negativo).
+   Coluna esquerda: Projeto Especial → Corte → Espumagem → Qualidade+Expedição. Coluna direita: Metalmecânica+PIG+Borracha → Silicone → PU.
+   Bloco administrativo (PCP e P&D) na frente. cx/cz = centro, w = largura (x), d = profundidade (z); dy = ajuste do rótulo em pixels. */
+const GALPAO = { x0: -23, x1: 23, z0: -36, z1: 4, corr: 3 };   // corr = meia-largura do corredor central
+const TZ = -4;                                               // centro da planta (alvo da câmera)
 const LAYOUT = {
-  projeto_especial: { cx: -16, cz: -17.5, w: 20, d: 9, curto: "Projetos Especiais" },
-  corte:            { cx: -16, cz: -8.5, w: 20, d: 9, curto: "Corte de Espuma" },
-  espumagem:        { cx: -16, cz: 0.5, w: 20, d: 9, curto: "Espumagem" },
-  qualidade:        { cx: -21, cz: 9.5, w: 10, d: 9, curto: "Qualidade" },
-  expedicao:        { cx: -11, cz: 9.5, w: 10, d: 9, curto: "Expedição" },
-  metalmecanica:    { cx: 9.33, cz: -16, w: 6.67, d: 12, curto: "Metalmecânica" },
-  pig_mandril:      { cx: 16, cz: -16, w: 6.67, d: 12, curto: "PIG Mandril" },
-  borracha:         { cx: 22.67, cz: -16, w: 6.67, d: 12, curto: "Borracha" },
-  silicone:         { cx: 16, cz: -5, w: 20, d: 10, curto: "Silicone" },
-  pu:               { cx: 16, cz: 7, w: 20, d: 14, curto: "PU" },
-  pcp:              { cx: -21, cz: 24, w: 10, d: 12, curto: "PCP" },
-  pd:               { cx: -11, cz: 24, w: 10, d: 12, curto: "P&D" },
+  projeto_especial: { cx: -13, cz: -31, w: 20, d: 10, curto: "Projetos Especiais", dx: -16 },
+  corte:            { cx: -13, cz: -21, w: 20, d: 10, curto: "Corte de Espuma" },
+  espumagem:        { cx: -13, cz: -11, w: 20, d: 10, curto: "Espumagem" },
+  expedicao:        { cx: -18, cz: -1, w: 10, d: 10, curto: "Expedição", dy: 14 },
+  qualidade:        { cx: -8, cz: -1, w: 10, d: 10, curto: "Qualidade", dy: -14 },
+  metalmecanica:    { cx: 6.33, cz: -30, w: 6.67, d: 12, curto: "Metalmecânica", dy: -22, dx: 12 },
+  pig_mandril:      { cx: 13, cz: -30, w: 6.67, d: 12, curto: "PIG Mandril" },
+  borracha:         { cx: 19.67, cz: -30, w: 6.67, d: 12, curto: "Borracha", dy: 22 },
+  silicone:         { cx: 13, cz: -18, w: 20, d: 12, curto: "Silicone" },
+  pu:               { cx: 13, cz: -4, w: 20, d: 16, curto: "PU" },
+  pcp:              { cx: -6, cz: 17, w: 12, d: 12, curto: "PCP" },
+  pd:               { cx: 6, cz: 17, w: 12, d: 12, curto: "P&D" },
 };
 
 /* ------------------------------------------------------------------ cena */
@@ -161,8 +165,8 @@ const CONSTRUTORES = {
   },
   expedicao(g, w, d) {
     for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) paleteComCaixas(g, -3.6 + i * 1.6, -2.8 + j * 1.5, 2 + ((i + j) % 2), (i + j) % 2 ? 0xc89b63 : 0xd8b078);
-    for (let i = 0; i < 3; i++) box(g, 0.4, 1.8, 0.12, 4.4, 0.2, -2.8 + i * 2.8, 0x2d3640);   // portas de doca
-    for (let i = 0; i < 3; i++) box(g, 0.5, 0.12, 2, 4.6, 0.2, -2.8 + i * 2.8, 0xf2c230);
+    for (let i = 0; i < 3; i++) box(g, 0.4, 1.8, 0.12, -4.4, 0.2, -2.8 + i * 2.8, 0x2d3640);   // portas de doca
+    for (let i = 0; i < 3; i++) box(g, 0.5, 0.12, 2, -4.6, 0.2, -2.8 + i * 2.8, 0xf2c230);
     box(g, 0.9, 0.5, 5.2, 0.5, 0.2, 0.3, 0x6b7787); box(g, 0.9, 0.08, 5.2, 0.5, 0.7, 0.3, 0xdfe5ec);   // esteira
     pessoa(g, -1.4, 3, 0xf26b21); pessoa(g, 2.3, -2.5, 0xf26b21);
     const f = empilhadeira(); f.position.set(-2.5, 0.2, 2.8); f.name = "empilhadeiraInterna"; g.add(f);
@@ -248,40 +252,47 @@ function montarCena() {
   controls.enableDamping = true; controls.dampingFactor = 0.09; controls.screenSpacePanning = true;
   controls.minPolarAngle = THREE.MathUtils.degToRad(18); controls.maxPolarAngle = THREE.MathUtils.degToRad(74);
   controls.minZoom = 0.55; controls.maxZoom = 5; controls.zoomSpeed = 0.9; controls.rotateSpeed = 0.7;
-  controls.target.set(0, 0, 4); controls.update();
+  controls.target.set(0, 0, TZ); controls.update();
   controls.addEventListener("change", () => { atualizarRotulos(); });
 
   scene.add(new THREE.HemisphereLight(0xffffff, 0xb7c4d6, 1.25));
   const sol = new THREE.DirectionalLight(0xffffff, 2.1);
   sol.position.set(-40, 70, 35); sol.castShadow = true;
   sol.shadow.mapSize.set(celular ? 1024 : 2048, celular ? 1024 : 2048);
-  Object.assign(sol.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 10, far: 200 });
+  Object.assign(sol.shadow.camera, { left: -52, right: 52, top: 52, bottom: -52, near: 10, far: 220 });
   sol.shadow.bias = -0.0005; sol.shadow.normalBias = 0.04;
   scene.add(sol);
 
-  // chão, pátio e corredor
-  box(scene, 96, 0.4, 84, 0, -0.4, 4, 0xe6ebf2, { sombra: false });
-  box(scene, 14, 0.12, 64, 0, -0.02, 2, 0xc9d1dc, { sombra: false });
-  for (let z = -28; z < 34; z += 4) box(scene, 0.25, 0.04, 1.8, 0, 0.1, z, 0xf2c230, { sombra: false });
-  box(scene, 62, 0.1, 6, 0, 0, 16, 0xd5dce6, { sombra: false });
-  // pisos dos galpões
-  box(scene, 20, 0.2, 36, -16, 0, -4, 0xf6f8fb, { sombra: false }); box(scene, 20, 0.2, 36, 16, 0, -4 + 1, 0xf6f8fb, { sombra: false });
-  box(scene, 20, 0.2, 12, -16, 0, 24, 0xf6f8fb, { sombra: false });
-  // paredes — as que dão para a câmera (sul/leste) são baixas para o interior aparecer
+  // chão geral, ruas e pátio
+  box(scene, 100, 0.4, 92, 0, -0.4, TZ, 0xe6ebf2, { sombra: false });
+  box(scene, 7, 0.1, 84, 30, 0, TZ, 0xc9d1dc, { sombra: false });            // rua leste (caminhões)
+  box(scene, 7, 0.1, 22, -29, 0, -2, 0xc9d1dc, { sombra: false });           // rua oeste (docas)
+  box(scene, 66, 0.1, 7, 0, 0, 7.5, 0xd5dce6, { sombra: false });            // pátio entre galpão e administração
+  // piso do galpão (azul clarinho, como o piso real) + corredor central cinza
+  const G = GALPAO, GW = G.x1 - G.x0, GL = G.z1 - G.z0;
+  box(scene, GW, 0.2, GL, 0, 0, (G.z0 + G.z1) / 2, 0xdce6f4, { sombra: false });
+  box(scene, G.corr * 2, 0.24, GL + 14, 0, 0, G.z0 + (GL + 14) / 2, 0xcbd3de, { sombra: false });
+  for (const sx of [-G.corr, G.corr]) box(scene, 0.22, 0.06, GL + 14, sx, 0.24, G.z0 + (GL + 14) / 2, 0xf2c230, { sombra: false });   // faixas amarelas
+  for (let z = G.z0 + 2; z < 10; z += 4) box(scene, 0.2, 0.04, 1.6, 0, 0.27, z, 0xf8fafc, { sombra: false });
+  box(scene, 24, 0.2, 12, 0, 0, 17, 0xf6f8fb, { sombra: false });          // piso da administração
+  // paredes: as que dão para a câmera (leste e frente) ficam baixas para o interior aparecer
   const alta = 3.4, baixa = 0.55, div = 1.5;
-  parede(-26, -22, -26, 14, alta); parede(-26, -22, -6, -22, alta); parede(-26, 14, -6, 14, baixa); parede(-6, -22, -6, 14, baixa);
-  parede(6, -22, 6, 14, alta); parede(6, -22, 26, -22, alta); parede(6, 14, 26, 14, baixa); parede(26, -22, 26, 14, baixa);
-  parede(-26, 18, -26, 30, alta); parede(-26, 18, -6, 18, alta); parede(-26, 30, -6, 30, baixa); parede(-6, 18, -6, 30, baixa);
-  for (const z of [-13, -4, 5]) parede(-26, z, -6, z, div, 0xe9eef5, 0.22);
-  parede(-16, 5, -16, 14, div, 0xe9eef5, 0.22); parede(-16, 18, -16, 30, div, 0xe9eef5, 0.22);
-  for (const z of [-10, 0]) parede(6, z, 26, z, div, 0xe9eef5, 0.22);
-  for (const x of [12.67, 19.33]) parede(x, -22, x, -10, div, 0xe9eef5, 0.22);
-  // faixa azul no topo das paredes altas (identidade)
-  for (const [x1, z1, x2, z2] of [[-26, -22, -26, 14], [-26, -22, -6, -22], [6, -22, 6, 14], [6, -22, 26, -22], [-26, 18, -26, 30], [-26, 18, -6, 18]]) {
-    const m = box(scene, Math.abs(x2 - x1) || 0.34, 0.25, Math.abs(z2 - z1) || 0.34, (x1 + x2) / 2, 0.2 + alta, (z1 + z2) / 2, 0x1f5fbf, { sombra: false });
-  }
-  // árvores / paisagismo nas bordas
-  [[-34, -20], [-34, -6], [-34, 8], [-34, 22], [32, -24], [32, -8], [32, 8], [32, 22], [-2, -30], [14, 24], [22, 24], [-3, 34]].forEach(([x, z], i) => arvore(x, z, 0.9 + (i % 3) * 0.15));
+  parede(G.x0, G.z0, G.x0, G.z1, alta); parede(G.x0, G.z0, G.x1, G.z0, alta);                      // oeste e fundo
+  parede(G.x1, G.z0, G.x1, G.z1, baixa);                                                             // leste
+  parede(G.x0, G.z1, -G.corr, G.z1, baixa); parede(G.corr, G.z1, G.x1, G.z1, baixa);                // frente (abre no corredor)
+  for (const z of [-26, -16, -6]) parede(G.x0, z, -G.corr, z, div, 0xe9eef5, 0.22);                 // divisórias das baias à esquerda
+  parede(-13, -6, -13, G.z1, div, 0xe9eef5, 0.22);                                                    // Expedição | Qualidade
+  for (const z of [-24, -12]) parede(G.corr, z, G.x1, z, div, 0xe9eef5, 0.22);                       // baias à direita
+  for (const x of [9.67, 16.33]) parede(x, G.z0, x, -24, div, 0xe9eef5, 0.22);                       // Metal | PIG | Borracha
+  // administração
+  parede(-12, 11, -G.corr, 11, alta); parede(G.corr, 11, 12, 11, alta); parede(-12, 11, -12, 23, alta);
+  parede(12, 11, 12, 23, baixa); parede(-12, 23, 12, 23, baixa); parede(0, 11, 0, 23, div, 0xe9eef5, 0.22);
+  // faixa azul (identidade) no topo das paredes altas
+  for (const [x1, z1, x2, z2] of [[G.x0, G.z0, G.x0, G.z1], [G.x0, G.z0, G.x1, G.z0], [-12, 11, -12, 23], [-12, 11, -G.corr, 11], [G.corr, 11, 12, 11]])
+    box(scene, Math.abs(x2 - x1) || 0.34, 0.25, Math.abs(z2 - z1) || 0.34, (x1 + x2) / 2, 0.2 + alta, (z1 + z2) / 2, 0x1f5fbf, { sombra: false });
+  // paisagismo nas bordas
+  [[-34, -32], [-34, -18], [-34, 12], [-34, 24], [36, -32], [36, -14], [36, 4], [36, 20], [-18, 30], [-6, 30], [8, 30], [20, 30], [-14, -42], [0, -42], [14, -42]]
+    .forEach(([x, z], i) => arvore(x, z, 0.9 + (i % 3) * 0.15));
 
   // áreas
   Object.entries(LAYOUT).forEach(([id, L]) => {
@@ -305,14 +316,14 @@ function montarCena() {
     el.addEventListener("click", ev => { ev.stopPropagation(); cliqueArea(id, ev.pointerType === "touch" || ev.detail === 0 && celular); });
   });
 
-  // veículos
-  const doca = caminhao(0x1f5fbf); doca.position.set(-3.1, 0.1, 9.4); doca.rotation.y = 0; scene.add(doca);
-  const t2 = caminhao(0xf26b21); t2.rotation.y = Math.PI / 2; t2.position.set(3.6, 0.1, -30); scene.add(t2);
-  cena.moveis.push({ obj: t2, tipo: "percurso", eixo: "z", ini: -32, fim: 36, vel: 3.2 });
-  const f1 = empilhadeira(); f1.position.set(-1.6, 0.1, -12); scene.add(f1);
-  cena.moveis.push({ obj: f1, tipo: "vaiVem", eixo: "z", ini: -14, fim: 5, vel: 2.2, base: f1.position.clone(), rot: true });
-  const f2 = empilhadeira(); f2.position.set(1.2, 0.1, 8); f2.rotation.y = Math.PI / 2; scene.add(f2);
-  cena.moveis.push({ obj: f2, tipo: "vaiVem", eixo: "z", ini: -2, fim: 12, vel: 1.4, base: f2.position.clone(), rot: true, fase: 2 });
+  // veículos: caminhão nas docas (oeste), caminhão na rua leste e duas empilhadeiras no corredor central
+  const doca = caminhao(0x1f5fbf); doca.rotation.y = Math.PI / 2; doca.position.set(-27.2, 0.1, -2.6); scene.add(doca);
+  const t2 = caminhao(0xf26b21); t2.rotation.y = -Math.PI / 2; t2.position.set(30, 0.1, -40); scene.add(t2);
+  cena.moveis.push({ obj: t2, tipo: "percurso", eixo: "z", ini: -42, fim: 34, vel: 3.4 });
+  const f1 = empilhadeira(); f1.position.set(-1.5, 0.1, -20); scene.add(f1);
+  cena.moveis.push({ obj: f1, tipo: "vaiVem", eixo: "z", ini: -30, fim: -2, vel: 2.2, rot: true });
+  const f2 = empilhadeira(); f2.position.set(1.5, 0.1, 0); scene.add(f2);
+  cena.moveis.push({ obj: f2, tipo: "vaiVem", eixo: "z", ini: -14, fim: 9, vel: 1.6, rot: true, fase: 2 });
 
   window.addEventListener("resize", ajustar);
   ajustar();
@@ -324,15 +335,16 @@ function montarCena() {
 }
 
 function resetarCamera(semControles) {
-  const el = THREE.MathUtils.degToRad(35), az = THREE.MathUtils.degToRad(45), dist = 150;
-  camera.position.set(dist * Math.sin(az) * Math.cos(el), dist * Math.sin(el), 4 + dist * Math.cos(az) * Math.cos(el));
-  camera.zoom = 1; camera.lookAt(0, 0, 4); camera.updateProjectionMatrix();
-  if (!semControles && controls) { controls.target.set(0, 0, 4); controls.update(); atualizarRotulos(); }
+  // vista "de cima inclinada": o comprimento da planta corre na vertical da tela
+  const el = THREE.MathUtils.degToRad(52), az = THREE.MathUtils.degToRad(10), dist = 150;
+  camera.position.set(dist * Math.sin(az) * Math.cos(el), dist * Math.sin(el), TZ + dist * Math.cos(az) * Math.cos(el));
+  camera.zoom = 1; camera.lookAt(0, 0, TZ); camera.updateProjectionMatrix();
+  if (!semControles && controls) { controls.target.set(0, 0, TZ); controls.update(); atualizarRotulos(); }
 }
 function ajustar() {
   const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h);
-  const asp = w / h, meio = Math.max(26, 38 / asp);   // largura útil ~76 un.: cabe a planta inteira em tela estreita
+  const asp = w / h, meio = Math.max(33, 31 / asp);   // meia-altura visível; cabe a planta inteira em qualquer proporção de tela
   camera.left = -meio * asp; camera.right = meio * asp; camera.top = meio; camera.bottom = -meio;
   camera.updateProjectionMatrix(); atualizarRotulos();
 }
@@ -375,7 +387,8 @@ function atualizarRotulos() {
   const w = stage.clientWidth, h = stage.clientHeight;
   Object.entries(cena.labels).forEach(([id, el]) => {
     const L = LAYOUT[id]; _v.set(L.cx, 4.3, L.cz).project(camera);
-    el.style.transform = `translate(-50%,-50%) translate(${(_v.x * 0.5 + 0.5) * w}px,${(-_v.y * 0.5 + 0.5) * h}px)`;
+    const dy = (L.dy || 0) * (celular ? 0.85 : 1), dx = (L.dx || 0) * (celular ? 1.6 : 1);
+    el.style.transform = `translate(-50%,-50%) translate(${(_v.x * 0.5 + 0.5) * w + dx}px,${(-_v.y * 0.5 + 0.5) * h + dy}px)`;
   });
 }
 
@@ -421,7 +434,7 @@ function laco() {
     else {
       const amp = (m.fim - m.ini) / 2, c = (m.fim + m.ini) / 2, s = Math.sin(t * m.vel * 0.25 + (m.fase || 0));
       m.obj.position[m.eixo] = c + amp * s;
-      if (m.rot) m.obj.rotation.y = (m.eixo === "z" ? (Math.cos(t * m.vel * 0.25 + (m.fase || 0)) > 0 ? Math.PI / 2 : -Math.PI / 2) : 0);
+      if (m.rot) m.obj.rotation.y = (m.eixo === "z" ? (Math.cos(t * m.vel * 0.25 + (m.fase || 0)) > 0 ? -Math.PI / 2 : Math.PI / 2) : 0);
       if (m.eixo === "x") m.obj.rotation.y = Math.cos(t * m.vel * 0.25 + (m.fase || 0)) > 0 ? 0 : Math.PI;
     }
   });
