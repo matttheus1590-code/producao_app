@@ -26,6 +26,7 @@
   .fp-tag { font-size: .7rem; font-weight: 700; padding: .1rem .45rem; border-radius: 999px; white-space: nowrap; }
   .fp-ruim { background: #fde2e0; color: #8a1c14; } .fp-ok { background: #d1f0dc; color: #0b5a2b; } .fp-pend { background: #fff0c2; color: #7a5a00; } .fp-fora { background: #e3e8f4; color: #1b2a4a; }
   .fp-sec { font-weight: 700; font-size: .95rem; }
+  .fp-obs { font-size: .78rem; color: #4a5568; background: #eef3fb; border-radius: .5rem; padding: .35rem .6rem; line-height: 1.25; }
   .fp-sub { font-size: .76rem; color: #6c757d; }
   .cn-linha { display: flex; align-items: center; gap: .5rem; padding: .22rem 0; font-size: .85rem; }
   .cn-nome { width: 6.2rem; font-weight: 700; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -44,7 +45,10 @@
 
 <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
   <h4 class="mb-0">💵 Faturamento e Projeção</h4>
-  <div class="d-flex align-items-center gap-1">
+  <div class="fp-obs order-3 order-md-2" style="flex:1 1 20rem">
+    <span class="fw-bold">ℹ️ Observação:</span> <strong>faturamento projetado</strong> com base na projeção PCP/Produção (Listagem Geral); <strong>faturamento realizado</strong> compartilhado pelo Fiscal/Financeiro a cada virada de mês.
+  </div>
+  <div class="d-flex align-items-center gap-1 order-2 order-md-3">
     <a class="btn btn-outline-secondary btn-sm" id="anoAnt" href="{{ url_for('faturamento', ano=ano - 1, mes=mes) }}">‹</a>
     <select class="form-select form-select-sm fw-bold" style="width:5.6rem" onchange="location.href='{{ url_for('faturamento') }}?ano='+this.value+'&mes={{ mes }}'">
       {% for a in anos %}<option value="{{ a }}" {{ 'selected' if a == ano }}>{{ a }}</option>{% endfor %}
