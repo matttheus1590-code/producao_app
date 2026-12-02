@@ -24,7 +24,7 @@
   .fp-rolagem th { position: sticky; top: 0; background: #f8f9fb; z-index: 1; }
   #fpDetalhe th, #fpDetalhe td { padding: .25rem .4rem; font-size: .84rem; }
   .fp-tag { font-size: .7rem; font-weight: 700; padding: .1rem .45rem; border-radius: 999px; white-space: nowrap; }
-  .fp-ok { background: #d1f0dc; color: #0b5a2b; } .fp-pend { background: #fff0c2; color: #7a5a00; } .fp-fora { background: #e3e8f4; color: #1b2a4a; }
+  .fp-ruim { background: #fde2e0; color: #8a1c14; } .fp-ok { background: #d1f0dc; color: #0b5a2b; } .fp-pend { background: #fff0c2; color: #7a5a00; } .fp-fora { background: #e3e8f4; color: #1b2a4a; }
   .fp-sec { font-weight: 700; font-size: .95rem; }
   .fp-sub { font-size: .76rem; color: #6c757d; }
   .cn-linha { display: flex; align-items: center; gap: .5rem; padding: .22rem 0; font-size: .85rem; }
@@ -85,7 +85,7 @@
         <input type="file" class="form-control form-control-sm" style="max-width:19rem" name="planilha" accept=".xlsx,.xlsm,.csv" required>
         <button class="btn btn-success btn-sm" type="submit" id="fpUpBtn">Enviar</button>
       </form>
-      <div class="form-text">Planilha do Fiscal (Excel ou CSV) com todas as notas do mês. Enviar de novo substitui a do mês.</div>
+      <div class="form-text">Planilha do Fiscal (Excel ou CSV) com todas as notas do mês. O faturamento realizado é o valor da planilha; as notas são conferidas com a operação (Nº NF e valor). Enviar de novo substitui a do mês.</div>
     </details>
     <div class="small mt-1" id="fpPlanilhaInfo"></div>
     <div id="fpColunasCard" class="border rounded p-2 mt-2" style="display:none">
@@ -107,10 +107,12 @@
       <ul class="nav nav-pills nav-sm small" id="fpAbas">
         <li class="nav-item"><button class="nav-link active py-1 px-2" data-aba="proj" type="button" id="fpAbaProj">Pedidos do projetado</button></li>
         <li class="nav-item"><button class="nav-link py-1 px-2" data-aba="real" type="button" id="fpAbaReal">Notas do realizado</button></li>
+        <li class="nav-item"><button class="nav-link py-1 px-2" data-aba="op" type="button" id="fpAbaOp" style="display:none">Só na operação</button></li>
       </ul>
       <input type="search" class="form-control form-control-sm" id="fpBusca" placeholder="🔎 pedido, cliente ou NF" style="max-width:12rem">
     </div>
     <div id="fpResumoDetalhe" class="small text-muted mb-1"></div>
+    <label class="small mb-1" id="fpFiltroDivBox" style="display:none"><input type="checkbox" id="fpSoDiv"> mostrar só as divergências com a operação</label>
     <div class="fp-rolagem table-responsive"><table class="table table-sm table-hover align-middle mb-0" id="fpDetalhe"><thead></thead><tbody></tbody></table></div>
   </div></div></div>
 </div>
@@ -180,7 +182,8 @@
       var cls = (m.mes === estado.mes ? "ativo " : "") + (m.atual ? "atual" : "");
       var pct = m.pct === null ? '<span class="text-muted">—</span>' :
         '<span style="color:' + corPct(m.pct) + ';font-weight:700">' + m.pct.toFixed(0) + '%</span><div class="fp-mini"><div style="width:' + Math.min(m.pct, 100) + '%;background:' + corPct(m.pct) + '"></div></div>';
-      var real = m.realizado !== null ? n0(m.realizado) : (m.colunas_pendentes ? '<span title="escolher a coluna do valor">🔧</span>' : '<span class="text-muted">—</span>');
+      var real = m.realizado !== null ? n0(m.realizado) : (m.colunas_pendentes ? '<span title="escolher a coluna do valor">🔧</span>' :
+        (PODE && !m.futuro ? '<button type="button" class="btn btn-outline-success btn-sm py-0 px-1" style="font-size:.72rem" data-incluir="' + m.mes + '" title="Incluir a planilha do Fiscal deste mês">📤 incluir</button>' : '<span class="text-muted">—</span>'));
       return '<tr data-mes="' + m.mes + '" class="' + cls + '"><td class="fw-bold">' + m.label + '</td><td class="fp-num">' + (m.projetado ? n0(m.projetado) : '<span class="text-muted">—</span>') +
         '</td><td class="fp-num">' + real + '</td><td class="fp-num">' + pct + "</td></tr>";
     }).join("");
@@ -249,6 +252,11 @@
     document.querySelectorAll("#fpAbas .nav-link").forEach(function (b) { b.classList.toggle("active", b.dataset.aba === estado.aba); });
     $("fpAbaProj").textContent = "Pedidos do projetado (" + d.projetados.length + ")";
     $("fpAbaReal").textContent = "Notas do realizado" + (d.planilha && !d.planilha.colunas_pendentes ? " (" + d.realizados.length + ")" : "");
+    var temOp = !!(d.conferencia && d.conferencia.so_operacao && d.conferencia.so_operacao.n);
+    $("fpAbaOp").style.display = temOp ? "" : "none";
+    if (!temOp && estado.aba === "op") { estado.aba = "real"; document.querySelectorAll("#fpAbas .nav-link").forEach(function (b) { b.classList.toggle("active", b.dataset.aba === "real"); }); }
+    if (temOp) $("fpAbaOp").textContent = "Só na operação (" + d.conferencia.so_operacao.n + ")";
+    $("fpFiltroDivBox").style.display = estado.aba === "real" && d.conferencia ? "" : "none";
     if (estado.aba === "proj") {
       res.innerHTML = d.usa_pedido ? "Sem nota na planilha: <b>" + d.nao_faturados_n + "</b> pedido(s) · <b>" + brlK(d.nao_faturados_valor) + "</b>" : (d.planilha ? "A planilha não tem coluna de pedido; para cruzar pedido a pedido, ajuste as colunas." : "");
       th.innerHTML = "<tr><th>Pedido</th><th>Cliente</th><th class='fp-num'>Valor</th><th>Situação</th></tr>";
@@ -257,13 +265,44 @@
         var sit = d.usa_pedido ? (p.faturado ? tag("fp-ok", "✅ realizado") : tag("fp-pend", "sem nota")) : (p.liberado ? tag("fp-ok", "liberado") : tag("fp-pend", "em aberto"));
         return "<tr><td class='fw-bold'>" + esc(p.pedido_venda) + "</td><td>" + esc(p.cliente) + "</td><td class='fp-num'>" + brl(p.valor) + "</td><td>" + sit + "</td></tr>";
       }).join("") : "<tr><td colspan='4' class='text-center text-muted py-3'>Nenhum pedido" + (q ? " com esse filtro" : " neste mês na Listagem Geral") + ".</td></tr>";
+    } else if (estado.aba === "op") {
+      var so = (d.conferencia && d.conferencia.so_operacao) || { n: 0, valor: 0, itens: [] };
+      res.innerHTML = "NFs lançadas na operação com emissão em " + NOMES[estado.mes - 1] + " que <b>não estão</b> na planilha do Fiscal: <b>" + so.n + "</b> · <b>" + brlK(so.valor) + "</b>. Não entram no faturamento realizado.";
+      th.innerHTML = "<tr><th>NF</th><th>Emissão</th><th>Pedido</th><th>Cliente</th><th class='fp-num'>Valor na operação</th></tr>";
+      var os = so.itens.filter(function (r) { return !q || (r.nf + " " + r.cliente + " " + r.pedido).toLowerCase().indexOf(q) >= 0; });
+      tb.innerHTML = os.length ? os.map(function (r) { return "<tr><td>" + esc(r.nf) + "</td><td>" + esc(r.data) + "</td><td>" + esc(r.pedido) + "</td><td>" + esc(r.cliente) + "</td><td class='fp-num'>" + brl(r.valor) + "</td></tr>"; }).join("") : "<tr><td colspan='5' class='text-center text-muted py-3'>Nenhuma.</td></tr>";
     } else {
-      res.innerHTML = d.planilha && !d.planilha.colunas_pendentes && d.usa_pedido && d.fora_do_plano_n ? "Fora do projetado: <b>" + d.fora_do_plano_n + "</b> nota(s) · <b>" + brlK(d.fora_do_plano_valor) + "</b>" : "";
-      th.innerHTML = "<tr><th>NF</th><th>Data</th><th>Cliente</th><th>Pedido</th><th class='fp-num'>Valor</th></tr>";
-      var rs = d.realizados.filter(function (r) { return !q || (r.nf + " " + r.cliente + " " + r.pedido).toLowerCase().indexOf(q) >= 0; });
+      var cf = d.conferencia, temPl = d.planilha && !d.planilha.colunas_pendentes;
+      var txt = "";
+      if (temPl) {
+        txt = "<b>Faturamento realizado considerado: " + brlK(d.realizado) + "</b> (valor da planilha incluída).";
+        if (cf) {
+          var c = cf.contagem, ok = (c.confere || 0) + (c.ok_nf || 0);
+          txt += "<br>Conferência com a operação (Nº NF e valor da NF): " + tag("fp-ok", "✅ " + ok + " conferem") + " " +
+            (c.valor_difere ? tag("fp-pend", "⚠️ " + c.valor_difere + " valor difere") + " " : "") + (c.nf_difere ? tag("fp-pend", "🔀 " + c.nf_difere + " NF difere") + " " : "") +
+            ((c.nao_achada || 0) + (c.op_sem_nf || 0) ? tag("fp-ruim", "❓ " + ((c.nao_achada || 0) + (c.op_sem_nf || 0)) + " sem NF na operação") + " " : "") +
+            (c.sem_valor_op ? tag("fp-fora", "➖ " + c.sem_valor_op + " sem valor na operação") + " " : "") +
+            (cf.valor_operacao_comparado ? "<br>Nas NFs comparadas: planilha " + brlK(cf.valor_planilha_comparado) + " × operação " + brlK(cf.valor_operacao_comparado) + " (diferença " + brlK(cf.dif_comparado) + ")." : "");
+        }
+        if (d.usa_pedido && d.fora_do_plano_n) txt += "<br>Fora do projetado: <b>" + d.fora_do_plano_n + "</b> nota(s) · <b>" + brlK(d.fora_do_plano_valor) + "</b>";
+      }
+      res.innerHTML = txt;
+      var soDiv = $("fpSoDiv").checked;
+      th.innerHTML = "<tr><th>NF</th><th>Data</th><th>Cliente</th><th>Pedido</th><th class='fp-num'>Valor (planilha)</th>" + (cf ? "<th>Operação</th>" : "") + "</tr>";
+      var rs = d.realizados.filter(function (r) {
+        if (soDiv && r.op && (r.op.status === "confere" || r.op.status === "ok_nf")) return false;
+        return !q || (r.nf + " " + r.cliente + " " + r.pedido).toLowerCase().indexOf(q) >= 0;
+      });
+      var CLS = { confere: "fp-ok", ok_nf: "fp-ok", valor_difere: "fp-pend", nf_difere: "fp-pend", nao_achada: "fp-ruim", op_sem_nf: "fp-ruim", sem_valor_op: "fp-fora", sem_nf: "fp-fora" };
+      var ICO = { confere: "✅ ", ok_nf: "✅ ", valor_difere: "⚠️ ", nf_difere: "🔀 ", nao_achada: "❓ ", op_sem_nf: "❓ ", sem_valor_op: "➖ ", sem_nf: "➖ " };
       tb.innerHTML = rs.length ? rs.map(function (r) {
-        return "<tr><td>" + esc(r.nf) + "</td><td>" + esc(r.data) + "</td><td>" + esc(r.cliente) + "</td><td>" + esc(r.pedido) + (d.usa_pedido && r.no_plano === false ? " " + tag("fp-fora", "fora do projetado") : "") + "</td><td class='fp-num'>" + brl(r.valor) + "</td></tr>";
-      }).join("") : "<tr><td colspan='5' class='text-center text-muted py-3'>" + (d.planilha ? "Nenhuma nota com esse filtro." : "Faturamento realizado ainda não incluído neste mês.") + "</td></tr>";
+        var o = r.op, celOp = "";
+        if (cf && o) {
+          celOp = "<td>" + tag(CLS[o.status], ICO[o.status] + esc(o.rot)) +
+            (o.valor_op !== null && o.status === "valor_difere" ? "<div class='fp-sub'>operação " + brl(o.valor_op) + " · dif. " + brl(o.dif) + "</div>" : (o.detalhe ? "<div class='fp-sub'>" + esc(o.detalhe) + "</div>" : "")) + "</td>";
+        } else if (cf) { celOp = "<td></td>"; }
+        return "<tr><td>" + esc(r.nf) + "</td><td>" + esc(r.data) + "</td><td>" + esc(r.cliente) + "</td><td>" + esc(r.pedido) + (d.usa_pedido && r.no_plano === false ? " " + tag("fp-fora", "fora do projetado") : "") + "</td><td class='fp-num'>" + brl(r.valor) + "</td>" + celOp + "</tr>";
+      }).join("") : "<tr><td colspan='6' class='text-center text-muted py-3'>" + (d.planilha ? (soDiv ? "Nenhuma divergência." : "Nenhuma nota com esse filtro.") : "Faturamento realizado ainda não incluído neste mês.") + "</td></tr>";
     }
   }
 
@@ -326,7 +365,7 @@
     if (b) { cn.visao = b.dataset.visao; cnRender(); }
   });
 
-  function selecionar(mes) {
+  function selecionar(mes, abrirEnvio) {
     estado.mes = mes;
     fetch("{{ url_for('faturamento_mes_json') }}?ano=" + ANO + "&mes=" + mes, { headers: { "X-Requested-With": "fetch" } })
       .then(function (r) { return r.json(); })
@@ -334,17 +373,21 @@
         estado.det = d; renderTabela(); renderFoco(); renderDetalhe();
         $("cnBtnMes").textContent = "Mês em foco (" + FA.meses[mes - 1].label + ")"; if (cn.periodo === "mes") cnCarregar();
         try { history.replaceState(null, "", "?ano=" + ANO + "&mes=" + mes); } catch (e) {}
-        if (window.innerWidth < 992) { $("fpPainel").scrollIntoView({ behavior: "smooth", block: "start" }); }
+        if (abrirEnvio && $("fpEnvio")) { $("fpEnvio").open = true; }
+        if (abrirEnvio || window.innerWidth < 992) { $("fpPainel").scrollIntoView({ behavior: "smooth", block: "start" }); }
       });
   }
 
   document.addEventListener("click", function (e) {
+    var inc = e.target.closest("#fpTabela [data-incluir]");
+    if (inc) { e.stopPropagation(); selecionar(parseInt(inc.dataset.incluir, 10), true); return; }
     var el = e.target.closest("#fpTabela [data-mes]");
     if (el) selecionar(parseInt(el.dataset.mes, 10));
     var ab = e.target.closest("#fpAbas [data-aba]");
     if (ab) { estado.aba = ab.dataset.aba; renderDetalhe(); }
   });
   $("fpBusca").addEventListener("input", renderDetalhe);
+  $("fpSoDiv").addEventListener("change", renderDetalhe);
   $("anoAnt").href = "?ano=" + (ANO - 1) + "&mes=" + estado.mes;
   $("anoProx").href = "?ano=" + (ANO + 1) + "&mes=" + estado.mes;
 

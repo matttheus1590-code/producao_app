@@ -11976,6 +11976,96 @@ def _faturamento_projetado_x_realizado(ano, hoje=None):
     }
 
 
+def _nf_chave(txt):
+    """Número de NF comparável: só dígitos, sem zeros à esquerda ("000.123" == "123")."""
+    return re.sub(r"\D", "", str(txt or "")).lstrip("0")
+
+
+def _nfs_da_operacao(texto):
+    """A operação pode ter mais de uma NF no mesmo campo ("1234 / 1235")."""
+    return [x for x in (_nf_chave(p) for p in re.split(r"[;,/\s]+", str(texto or ""))) if x]
+
+
+def _conferir_notas_com_operacao(linhas, ano, mes):
+    """Confronta as notas da planilha do Fiscal com a Gestão Operação (Nº NF, valor da NF emitida, pedido).
+    NÃO altera o realizado: o valor considerado é sempre o da planilha incluída manualmente (Bruno, 02/12/2026);
+    isto só aponta onde a operação concorda ou diverge. Devolve (info_por_linha {id: dict}, resumo)."""
+    def _base(pv):
+        return logistica_api.base_do_pedido(_normalizar_pedido_venda(pv or ""))
+
+    ops = PedidoOperacao.query.filter(PedidoOperacao.go_numero_nf.isnot(None)).all()
+    por_nf, por_pedido = {}, {}
+    for o in ops:
+        nfs = _nfs_da_operacao(o.go_numero_nf)
+        for n in nfs:
+            por_nf.setdefault(n, []).append((o, len(nfs)))
+        if o.pedido_venda:
+            por_pedido.setdefault(_base(o.pedido_venda), []).append(o)
+    # operação sem NF lançada, só para dizer "o pedido existe, mas sem NF na operação"
+    for o in PedidoOperacao.query.filter(PedidoOperacao.go_numero_nf.is_(None)).filter(PedidoOperacao.pedido_venda.isnot(None)).all():
+        por_pedido.setdefault(_base(o.pedido_venda), []).append(o)
+
+    # uma nota pode ter várias linhas na planilha (itens): compara o total da NF
+    grupos = {}
+    for l in linhas:
+        grupos.setdefault(_nf_chave(l.nf) or f"_sem_{l.id}", []).append(l)
+
+    def avaliar(chave, ls):
+        tot = round(sum(x.valor for x in ls), 2)
+        if chave.startswith("_sem_"):
+            return {"status": "sem_nf", "rot": "sem nº de NF", "valor_op": None, "dif": None, "detalhe": ""}
+        if chave in por_nf:
+            regs = por_nf[chave]
+            peds = ", ".join(sorted({str(o.pedido_venda) for o, _ in regs if o.pedido_venda}))
+            det = ("pedido " + peds) if peds else ""
+            if any(n > 1 for _, n in regs):
+                return {"status": "ok_nf", "rot": "NF achada", "valor_op": None, "dif": None, "detalhe": det + " (a operação tem mais de uma NF neste campo; valor não comparado)"}
+            vals = [o.go_valor_nf_emitida for o, _ in regs]
+            if any(v is None for v in vals):
+                return {"status": "sem_valor_op", "rot": "NF achada, sem valor na operação", "valor_op": None, "dif": None, "detalhe": det}
+            soma = round(sum(vals), 2)
+            if abs(tot - soma) <= max(1.0, 0.005 * abs(tot)):
+                return {"status": "confere", "rot": "confere", "valor_op": soma, "dif": round(tot - soma, 2), "detalhe": det}
+            return {"status": "valor_difere", "rot": "valor difere", "valor_op": soma, "dif": round(tot - soma, 2), "detalhe": det}
+        # NF não está na operação: o pedido existe lá com outra NF (ou sem NF)?
+        pedido = next((x.pedido for x in ls if x.pedido), "")
+        achados = por_pedido.get(_base(pedido), []) if pedido else []
+        if achados:
+            nfs_op = sorted({n for o in achados for n in _nfs_da_operacao(o.go_numero_nf)})
+            if nfs_op:
+                return {"status": "nf_difere", "rot": "NF difere", "valor_op": None, "dif": None, "detalhe": "operação: NF " + ", ".join(nfs_op)}
+            return {"status": "op_sem_nf", "rot": "pedido sem NF na operação", "valor_op": None, "dif": None, "detalhe": f"pedido {achados[0].pedido_venda}"}
+        return {"status": "nao_achada", "rot": "não achada na operação", "valor_op": None, "dif": None, "detalhe": ""}
+
+    info, cont, v_plan, v_op = {}, {}, 0.0, 0.0
+    for chave, ls in grupos.items():
+        a = avaliar(chave, ls)
+        for x in ls:
+            info[x.id] = a
+        cont[a["status"]] = cont.get(a["status"], 0) + 1
+        if a["valor_op"] is not None:
+            v_plan += sum(x.valor for x in ls)
+            v_op += a["valor_op"]
+    nfs_planilha = {k for k in grupos if not k.startswith("_sem_")}
+    so_op = []
+    for o in PedidoOperacao.query.filter(PedidoOperacao.go_data_emissao_nf.isnot(None), PedidoOperacao.go_numero_nf.isnot(None)).all():
+        d = o.go_data_emissao_nf
+        if (d.year, d.month) != (ano, mes):
+            continue
+        nfs = _nfs_da_operacao(o.go_numero_nf)
+        if nfs and not any(n in nfs_planilha for n in nfs):
+            so_op.append({"nf": str(o.go_numero_nf).strip(), "pedido": o.pedido_venda or "", "cliente": o.cliente or "",
+                          "valor": o.go_valor_nf_emitida or 0.0, "data": d.strftime("%d/%m/%Y")})
+    so_op.sort(key=lambda x: -x["valor"])
+    resumo = {
+        "n_nfs": len(grupos), "contagem": cont,
+        "valor_planilha_comparado": round(v_plan, 2), "valor_operacao_comparado": round(v_op, 2),
+        "dif_comparado": round(v_plan - v_op, 2),
+        "so_operacao": {"n": len(so_op), "valor": round(sum(x["valor"] for x in so_op), 2), "itens": so_op[:200]},
+    }
+    return info, resumo
+
+
 def _faturamento_detalhe_mes(ano, mes, resumo=None):
     """Detalhe de UM mês: pedidos projetados (Listagem Geral) e notas realizadas (planilha do Fiscal).
     Se a planilha tem a coluna de pedido, cada pedido projetado ganha `faturado` (True/False) e as
@@ -12001,8 +12091,9 @@ def _faturamento_detalhe_mes(ano, mes, resumo=None):
             "data_prevista": p["data_prevista_pcp"].strftime("%d/%m") if p.get("data_prevista_pcp") else "",
             "faturado": (b in nos_faturados) if usa_pedido else None,
         })
+    conf_info, conferencia = _conferir_notas_com_operacao(linhas, ano, mes) if linhas else ({}, None)
     realizados = [{"nf": l.nf or "", "data": l.data.strftime("%d/%m/%Y") if l.data else "", "cliente": l.cliente or "",
-                   "pedido": l.pedido or "", "valor": l.valor,
+                   "pedido": l.pedido or "", "valor": l.valor, "op": conf_info.get(l.id),
                    "no_plano": (_base(l.pedido) in bases_plano) if (usa_pedido and l.pedido) else None} for l in linhas]
     fora = [r for r in realizados if r["no_plano"] is False]
     meta = None
@@ -12031,7 +12122,7 @@ def _faturamento_detalhe_mes(ano, mes, resumo=None):
         "fora_do_plano_n": len(fora), "fora_do_plano_valor": round(sum(r["valor"] for r in fora), 2),
         "nao_faturados_n": sum(1 for p in projetados if p["faturado"] is False),
         "nao_faturados_valor": round(sum(p["valor"] for p in projetados if p["faturado"] is False), 2),
-        "planilha": meta,
+        "planilha": meta, "conferencia": conferencia,
     }
 
 
@@ -24978,7 +25069,14 @@ def register_routes(app):
         elif reg.colunas_pendentes:
             flash("Recebi a planilha, mas não achei a coluna do valor. Escolha abaixo qual coluna é o valor da nota.", "warning")
         else:
-            flash(f"Planilha de {MESES_PT_EXTENSO[mes - 1]}/{ano} recebida: {reg.n_linhas} notas, total {_moeda_brl_py(reg.total)}.", "success")
+            msg = f"Planilha de {MESES_PT_EXTENSO[mes - 1]}/{ano} recebida: {reg.n_linhas} notas, total {_moeda_brl_py(reg.total)} (esse é o faturamento realizado do mês)."
+            conf = _faturamento_detalhe_mes(ano, mes).get("conferencia")
+            if conf:
+                c = conf["contagem"]
+                ok = c.get("confere", 0) + c.get("ok_nf", 0)
+                div = sum(c.get(k, 0) for k in ("valor_difere", "nf_difere", "op_sem_nf", "nao_achada", "sem_valor_op"))
+                msg += f" Conferência com a operação: {ok} NF(s) conferem, {div} com divergência" + (f", {conf['so_operacao']['n']} NF(s) só na operação." if conf["so_operacao"]["n"] else ".")
+            flash(msg, "success")
         return redirect(destino)
 
     @app.route("/faturamento/realizado/colunas", methods=["POST"])

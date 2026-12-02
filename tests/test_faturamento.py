@@ -27,7 +27,8 @@ def plano(app):
             if p.id is None:
                 db.session.add(p)
             p.itens.append(ItemPedido(descricao_produto="X", quantidade=q, custo_unitario=c, planejamento_semanal="SEMANA 01 / DEZ / 2026"))
-        FaturamentoRealizadoMes.query.filter_by(ano=2026, mes=12).delete()
+        for r in FaturamentoRealizadoMes.query.filter_by(ano=2026, mes=12).all():
+            db.session.delete(r)  # em cascata, leva as linhas junto (delete em massa deixaria linhas órfãs)
         db.session.commit()
 
 
@@ -177,3 +178,36 @@ def test_backlog_dos_proximos_6_meses(app, cenario):
     entrar(c, "t_admin")
     html = c.get("/faturamento?ano=2026&mes=12").get_data(as_text=True)
     assert "Projeção dos próximos 6 meses (backlog)" in html and "Faturamento projetado por cenário" in html
+
+
+def test_conferencia_da_planilha_com_a_operacao(app, plano):
+    from datetime import date
+    from models import PedidoOperacao
+    with app.app_context():
+        PedidoOperacao.query.filter(PedidoOperacao.pedido_venda.in_(["9101", "9199", "9500"])).delete(synchronize_session=False)
+        db.session.add_all([
+            PedidoOperacao(pedido_venda="9101", cliente="DELP", go_numero_nf="008100", go_valor_nf_emitida=3000.0, go_data_emissao_nf=date(2026, 12, 3)),
+            PedidoOperacao(pedido_venda="9199", cliente="PRIO", go_numero_nf="5555", go_valor_nf_emitida=1000.5, go_data_emissao_nf=date(2026, 12, 5)),
+            PedidoOperacao(pedido_venda="9500", cliente="SO OP", go_numero_nf="7777", go_valor_nf_emitida=800.0, go_data_emissao_nf=date(2026, 12, 10)),
+        ])
+        db.session.commit()
+    c = app.test_client()
+    entrar(c, "t_pcp")
+    r = _post(c, "/faturamento/realizado", ano="2026", mes="12", planilha=(io.BytesIO(CSV_FISCAL), "dez.csv"))
+    assert r.status_code == 302
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    st = {x["nf"]: x["op"]["status"] for x in d["realizados"]}
+    assert st == {"8100": "confere", "8101": "nf_difere"}      # zeros à esquerda não atrapalham; 9199 tem outra NF na operação
+    assert "5555" in [x for x in d["realizados"] if x["nf"] == "8101"][0]["op"]["detalhe"]
+    cf = d["conferencia"]
+    # 7777 e 5555 estão emitidas na operação em dez/2026 e não aparecem na planilha
+    assert cf["so_operacao"]["n"] == 2 and [x["nf"] for x in cf["so_operacao"]["itens"]] == ["5555", "7777"] and cf["so_operacao"]["valor"] == 1800.5
+    # o realizado é sempre o da planilha, mesmo divergindo da operação
+    assert d["realizado"] == 4000.5
+    with app.app_context():
+        PedidoOperacao.query.filter_by(pedido_venda="9101").update({"go_valor_nf_emitida": 2500.0})
+        db.session.commit()
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    op = [x for x in d["realizados"] if x["nf"] == "8100"][0]["op"]
+    assert op["status"] == "valor_difere" and op["valor_op"] == 2500.0 and op["dif"] == 500.0
+    assert d["realizado"] == 4000.5
