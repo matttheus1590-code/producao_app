@@ -32,13 +32,28 @@ function esc(t) { return String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "
 function metricasHtml(a) {
   return (a.metricas || []).map(m => `<li class="${m.alerta ? "alerta" : ""}"><span>${esc(m.rot)}</span><b>${esc(m.valor)}</b></li>`).join("");
 }
+/* blocos = detalhes por seção (estações: em produção / na fila com PV e quantidade; PCP: semana, mês e backlog) */
+function blocosHtml(a) {
+  return (a.blocos || []).map(b => `<div class="p360-bloco"><div class="p360-bloco-t">${esc(b.titulo)}</div>` +
+    (b.resumo ? `<div class="p360-bloco-r">${esc(b.resumo)}</div>` : "") +
+    `<ul class="p360-met">${(b.linhas || []).map(l => `<li class="${l.alerta ? "alerta" : ""}"><span class="p360-rot" title="${esc(l.rot)}">${esc(l.rot)}</span><b>${esc(l.valor)}</b></li>`).join("")}` +
+    (b.linhas && !b.linhas.length ? `<li class="p360-vazio"><span>Nada por aqui agora</span></li>` : "") + `</ul>` +
+    (b.mais ? `<div class="p360-mais">+ ${b.mais} ${b.mais === 1 ? "item" : "itens"} (abrir o módulo para ver todos)</div>` : "") + `</div>`).join("");
+}
+function detalhesHtml(a) {
+  if (a.blocos && a.blocos.length) {
+    const alertas = (a.metricas || []).filter(m => m.alerta);
+    return blocosHtml(a) + (alertas.length ? `<ul class="p360-met p360-alertas">${alertas.map(m => `<li class="alerta"><span>${esc(m.rot)}</span><b>${esc(m.valor)}</b></li>`).join("")}</ul>` : "");
+  }
+  return `<ul class="p360-met">${metricasHtml(a)}</ul>`;
+}
 function renderLista() {
   const box = document.getElementById("p360Lista");
   if (!box) return;
   box.innerHTML = Object.values(ESTADO.dados).map(a => `
     <div class="p360-card st-${a.status}">
       <div class="p360-card-h"><span class="p360-dot" style="background:${CSS_STATUS[a.status]}"></span><b>${esc(a.rotulo)}</b><span class="p360-badge" style="background:${CSS_STATUS[a.status]}">${esc(a.status_rotulo)}</span></div>
-      <ul class="p360-met">${metricasHtml(a)}</ul>
+      ${detalhesHtml(a)}
       <a class="btn btn-outline-primary btn-sm" href="${esc(a.url)}">${esc(a.url_texto)} →</a>
     </div>`).join("");
 }
@@ -328,7 +343,9 @@ function montarCena() {
     const el = document.createElement("div"); el.className = "p360-label"; el.dataset.id = id;
     el.innerHTML = `<span class="p360-dot"></span><span>${esc(L.curto)}</span>`;
     stage.querySelector(".p360-labels").appendChild(el); cena.labels[id] = el;
-    el.addEventListener("mouseenter", () => definirHover(id)); el.addEventListener("mouseleave", () => definirHover(null));
+    el.addEventListener("mouseenter", () => definirHover(id));
+    el.addEventListener("mousemove", ev => { if (!ESTADO.fixo) mostrarTip(id, ev.clientX, ev.clientY, false); });
+    el.addEventListener("mouseleave", () => { definirHover(null); if (!ESTADO.fixo) esconderTip(); });
     el.addEventListener("click", ev => { ev.stopPropagation(); cliqueArea(id, ev.pointerType === "touch" || ev.detail === 0 && celular); });
   });
 
@@ -388,9 +405,9 @@ function mostrarTip(id, x, y, fixo) {
   const a = ESTADO.dados[id]; const L = LAYOUT[id];
   const nome = a ? a.rotulo : (L ? L.curto : id), st = a ? a.status : "sem_dados";
   tip.innerHTML = `<div class="p360-tip-h"><b>${esc(nome)}</b><span class="p360-badge" style="background:${CSS_STATUS[st]}">${L && L.placeholder ? "A estruturar" : ROT_STATUS[st]}</span></div>` +
-    (a && a.metricas && a.metricas.length ? `<ul class="p360-met">${metricasHtml(a)}</ul>` : `<div class="p360-tip-vazio">${L && L.placeholder ? "Área ainda a estruturar no sistema. Aqui entrará o almoxarifado." : "Sem dados disponíveis agora."}</div>`) +
+    (a && ((a.metricas && a.metricas.length) || (a.blocos && a.blocos.length)) ? detalhesHtml(a) : `<div class="p360-tip-vazio">${L && L.placeholder ? "Área ainda a estruturar no sistema. Aqui entrará o almoxarifado." : "Sem dados disponíveis agora."}</div>`) +
     (fixo && a ? `<a class="btn btn-primary btn-sm w-100 mt-2" href="${esc(a.url)}">${esc(a.url_texto)} →</a><button type="button" class="btn btn-link btn-sm w-100" id="p360TipFechar">fechar</button>` : (a ? `<div class="p360-tip-f">Clique para abrir · ${esc(a.url_texto)}</div>` : ""));
-  tip.classList.add("on"); tip.classList.toggle("fixo", !!fixo);
+  tip.classList.add("on"); tip.classList.toggle("fixo", !!fixo); tip.classList.toggle("largo", !!(a && a.blocos && a.blocos.length));
   if (!fixo) {
     const r = stage.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
     tip.style.left = Math.max(8, Math.min(r.width - w - 8, x - r.left + 16)) + "px";

@@ -78,3 +78,37 @@ def test_item_atrasado_muda_o_status_da_area(app):
         sil = next(a for a in d["areas"] if a["id"] == "silicone")
         assert sil["status"] in ("atencao", "critico")
         assert sil["atrasados"] >= 1
+
+
+def test_estacao_mostra_em_producao_e_fila_com_pedido_e_quantidade(app):
+    from models import ItemPedido, Pedido, db
+    import app as appmod
+    with app.app_context():
+        p = Pedido(pedido_venda="PV360A", cliente="CLIENTE X")
+        db.session.add(p)
+        p.itens.append(ItemPedido(descricao_produto="PIG 10 POL", quantidade=12, estacao="ESPUMAGEM", status_producao="PENDENTE"))
+        p.itens.append(ItemPedido(descricao_produto="PIG 12 POL", quantidade=5, estacao="ESPUMAGEM", status_producao="EM PRODUÇÃO"))
+        db.session.commit()
+        with app.test_request_context("/"):
+            d = appmod._planta360_dados(forcar=True)
+        esp = next(a for a in d["areas"] if a["id"] == "espumagem")
+        por_titulo = {b["titulo"]: b for b in esp["blocos"]}
+        assert set(por_titulo) == {"Em produção", "Na fila"}
+        fila = por_titulo["Na fila"]
+        assert any("PV360A" in l["rot"] and l["valor"] == "12 un" for l in fila["linhas"])
+        assert "un" in fila["resumo"] and "pedido" in fila["resumo"]
+        prod = por_titulo["Em produção"]
+        assert any("PV360A" in l["rot"] and l["valor"] == "5 un" for l in prod["linhas"])
+
+
+def test_pcp_mostra_semana_atual_proxima_mes_e_backlog(app):
+    c = app.test_client(); entrar(c, "t_admin")
+    d = c.get("/planta-360/status.json?forcar=1").get_json()
+    pcp = next(a for a in d["areas"] if a["id"] == "pcp")
+    titulos = [b["titulo"] for b in pcp["blocos"]]
+    assert any(t.startswith("Semana atual") for t in titulos)
+    assert any(t.startswith("Próxima semana") for t in titulos)
+    assert any(t.startswith("Projeção do mês") for t in titulos)
+    assert any(t.startswith("Backlog do próximo mês") for t in titulos)
+    for b in pcp["blocos"]:
+        assert b["linhas"]

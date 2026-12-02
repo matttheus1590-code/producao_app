@@ -11847,6 +11847,70 @@ def _moeda_brl_py(valor):
     return "R$ " + "{:,.2f}".format(valor or 0).replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def _planta_qtd(q):
+    q = float(q or 0)
+    return str(int(q)) if q.is_integer() else f"{q:.1f}".replace(".", ",")
+
+
+def _planta_blocos_estacao(itens, hoje, limite=4):
+    """Tooltip das estações na PLANTA 360° (Bruno, 02/12/2026): o que está EM PRODUÇÃO e o que está NA FILA, com
+    pedido (PV), produto e quantidade. `itens` = linhas (status_producao, quantidade, descricao, liberacao_prevista, pv).
+    Atrasados vêm primeiro; o resto, pela liberação prevista mais próxima."""
+    blocos = []
+    for titulo, filtro in (("Em produção", lambda st: st != "PENDENTE"), ("Na fila", lambda st: st == "PENDENTE")):
+        sel = [i for i in itens if filtro(i[0])]
+        sel.sort(key=lambda i: (not (i[3] and i[3] < hoje), i[3] or date.max, str(i[4] or "")))
+        pedidos = {i[4] for i in sel}
+        un = sum(float(i[1] or 0) for i in sel)
+        linhas = [{"rot": f"PV {i[4] or '—'} · {(i[2] or '')[:42]}", "valor": f"{_planta_qtd(i[1])} un",
+                   "alerta": bool(i[3] and i[3] < hoje)} for i in sel[:limite]]
+        blocos.append({"titulo": titulo, "resumo": f"{len(sel)} {'item' if len(sel) == 1 else 'itens'} · {len(pedidos)} "
+                       f"{'pedido' if len(pedidos) == 1 else 'pedidos'} · {_planta_qtd(un)} un",
+                       "linhas": linhas, "mais": max(0, len(sel) - limite)})
+    return blocos
+
+
+def _planta_blocos_pcp(hoje):
+    """Tooltip do PCP na PLANTA 360° (Bruno, 02/12/2026): projeção da semana atual, da próxima semana, do mês e
+    o backlog do próximo mês — mesma base da Listagem Geral (`_pedidos_pcp_por_semana` / `_resumo_mes_pcp`)."""
+    rotulos = sorted(gerar_semanas_pcp(meses_atras=0, meses_frente=1, hoje=hoje), key=lambda r: _chave_semana_pcp(r) or (9999, 99, 0))
+    idx = next((i for i, r in enumerate(rotulos) if (_fim_semana_pcp(r) or date.max) >= hoje), None)
+    escolhidas = []
+    if idx is not None:
+        escolhidas.append(("Semana atual", rotulos[idx]))
+        if idx + 1 < len(rotulos):
+            escolhidas.append(("Próxima semana", rotulos[idx + 1]))
+    por = _pedidos_pcp_por_semana([r for _, r in escolhidas])
+    blocos = []
+    for titulo, rot in escolhidas:
+        peds = list(por.get(rot, {}).values())
+        concl = sum(1 for p in peds if p["finalizado"])
+        blocos.append({"titulo": f"{titulo} · {rot.replace('SEMANA ', 'S').replace(' / ', '/')}",
+                       "linhas": [{"rot": "Pedidos projetados", "valor": len(peds)},
+                                  {"rot": "Faturamento projetado", "valor": _moeda_brl_py(sum(p["valor"] for p in peds))},
+                                  {"rot": "Já liberados", "valor": f"{concl} de {len(peds)}"}]})
+    mes = _resumo_mes_pcp(hoje.year, hoje.month)
+    blocos.append({"titulo": f"Projeção do mês · {mes['mes_label']}",
+                   "linhas": [{"rot": "Pedidos projetados", "valor": mes["pedidos_total"]},
+                              {"rot": "Faturamento projetado", "valor": _moeda_brl_py(mes["valor_total"])},
+                              {"rot": "A liberar (backlog)", "valor": f"{mes['pedidos_em_aberto']} · {_moeda_brl_py(mes['valor_em_aberto'])}"}]})
+    ny, nm = _somar_meses(hoje.year, hoje.month, 1)
+    prox = _resumo_mes_pcp(ny, nm)
+    blocos.append({"titulo": f"Backlog do próximo mês · {prox['mes_label']}",
+                   "linhas": [{"rot": "Pedidos a liberar", "valor": f"{prox['pedidos_em_aberto']} de {prox['pedidos_total']}"},
+                              {"rot": "Faturamento projetado", "valor": _moeda_brl_py(prox["valor_total"])},
+                              {"rot": "Backlog a liberar", "valor": _moeda_brl_py(prox["valor_em_aberto"])}]})
+    return blocos
+
+
+def _planta_blocos_pcp_seguro(hoje):
+    try:
+        return _planta_blocos_pcp(hoje)
+    except Exception:
+        current_app.logger.exception("Planta 360: falha nos blocos do PCP")
+        return []
+
+
 _PLANTA_CACHE = {"t": 0.0, "dados": None}
 _PLANTA_CACHE_SEGUNDOS = 60
 
@@ -11875,6 +11939,7 @@ def _planta360_dados(forcar=False):
 
     # --- estações: duas consultas agrupadas para todas
     por_estacao, atrasados_est, erro_est = {}, {}, False
+    itens_est = {}
     try:
         for est, st, n in (db.session.query(ItemPedido.estacao, ItemPedido.status_producao, func.count(ItemPedido.id))
                            .filter(ItemPedido.status_producao != "FINALIZADO").group_by(ItemPedido.estacao, ItemPedido.status_producao).all()):
@@ -11883,6 +11948,11 @@ def _planta360_dados(forcar=False):
         for est, n in (db.session.query(ItemPedido.estacao, func.count(ItemPedido.id))
                        .filter(regras_prazo.sql_item_atrasado_plano(ItemPedido, hoje)).group_by(ItemPedido.estacao).all()):
             atrasados_est[est or ""] = n
+        for est, st, q, desc, lp, pv in (db.session.query(ItemPedido.estacao, ItemPedido.status_producao, ItemPedido.quantidade,
+                                                          ItemPedido.descricao_produto, ItemPedido.liberacao_prevista, Pedido.pedido_venda)
+                                         .join(Pedido, ItemPedido.pedido_id == Pedido.id)
+                                         .filter(ItemPedido.status_producao != "FINALIZADO").all()):
+            itens_est.setdefault(est or "", []).append((st, q, desc, lp, pv))
     except Exception:
         current_app.logger.exception("Planta 360: falha ao ler estações")
         erro_est = True
@@ -11898,7 +11968,8 @@ def _planta360_dados(forcar=False):
         atr = atrasados_est.get(a["estacao"], 0)
         _area(a, d["fila"] + d["producao"], atr,
               [{"rot": "Na fila", "valor": d["fila"]}, {"rot": "Em produção", "valor": d["producao"]},
-               {"rot": "Atrasados", "valor": atr, "alerta": atr > 0}], link, "Abrir Kanban da estação")
+               {"rot": "Atrasados", "valor": atr, "alerta": atr > 0}], link, "Abrir Kanban da estação",
+              extra={"blocos": _planta_blocos_estacao(itens_est.get(a["estacao"], []), hoje)})
 
     por_id = {a["id"]: a for a in planta360.AREAS}
 
@@ -11911,7 +11982,8 @@ def _planta360_dados(forcar=False):
         sem_prev = (ItemPedido.query.filter(ItemPedido.status_producao != "FINALIZADO", ItemPedido.liberacao_prevista.is_(None)).count())
         _area(por_id["pcp"], abertos, atr,
               [{"rot": "Itens em aberto", "valor": abertos}, {"rot": "Liberação vencida", "valor": atr, "alerta": atr > 0},
-               {"rot": "Sem data prevista", "valor": sem_prev}], url_for("programacao_semana"), "Abrir Programação")
+               {"rot": "Sem data prevista", "valor": sem_prev}], url_for("programacao_semana"), "Abrir Programação",
+              extra={"blocos": _planta_blocos_pcp_seguro(hoje)})
     except Exception:
         current_app.logger.exception("Planta 360: falha no PCP")
         _sem_dados(por_id["pcp"], url_for("programacao_semana"))
