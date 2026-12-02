@@ -2692,3 +2692,18 @@ class FaturamentoRealizadoManual(db.Model):
     valor = db.Column(db.Float, nullable=False, default=0.0)
     atualizado_em = db.Column(db.DateTime, default=datetime.utcnow)
     atualizado_por = db.Column(db.String(120), nullable=True)
+
+
+class FaturamentoComentarioMes(db.Model):
+    """Comentário livre de um mês na tela "Faturamento e Projeção" (Bruno, 02/12/2026): explica o desvio entre o
+    faturamento projetado e o realizado (ex.: "projetos especiais"). Um por (ano, mês); texto vazio remove."""
+
+    __tablename__ = "faturamento_comentarios_mes"
+    __table_args__ = (db.UniqueConstraint("ano", "mes", name="uq_fat_coment_ano_mes"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    ano = db.Column(db.Integer, nullable=False, index=True)
+    mes = db.Column(db.Integer, nullable=False)
+    texto = db.Column(db.Text, nullable=False, default="")
+    atualizado_em = db.Column(db.DateTime, default=datetime.utcnow)
+    atualizado_por = db.Column(db.String(120), nullable=True)

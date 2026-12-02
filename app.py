@@ -33,6 +33,7 @@ from models import (
     AutorizacaoFaturamento,
     AutorizacaoVolume,
     FaturamentoRealizadoLinha,
+    FaturamentoComentarioMes,
     FaturamentoRealizadoManual,
     FaturamentoRealizadoMes,
     Apontamento,
@@ -11946,6 +11947,7 @@ def _faturamento_projetado_x_realizado(ano, hoje=None):
     hoje = hoje or date.today()
     enviados = {r.mes: r for r in FaturamentoRealizadoMes.query.filter_by(ano=ano).all()}
     manuais = {r.mes: r for r in FaturamentoRealizadoManual.query.filter_by(ano=ano).all()}
+    comentarios = {r.mes: r for r in FaturamentoComentarioMes.query.filter_by(ano=ano).all()}
     meses, resumos = [], {}
     for m in range(1, 13):
         r = _resumo_mes_pcp(ano, m)
@@ -11967,6 +11969,9 @@ def _faturamento_projetado_x_realizado(ano, hoje=None):
             "realizado": realizado, "origem": origem,
             "diferenca": None if realizado is None else round(realizado - proj, 2),
             "pct": None if realizado is None or not proj else round(100 * realizado / proj, 1),
+            "comentario": comentarios[m].texto if m in comentarios else "",
+            "comentario_por": (comentarios[m].atualizado_por or "") if m in comentarios else "",
+            "comentario_em": comentarios[m].atualizado_em.strftime("%d/%m/%Y") if m in comentarios and comentarios[m].atualizado_em else "",
             "tem_planilha": env is not None,
             "colunas_pendentes": bool(env and env.colunas_pendentes),
             "atual": (ano, m) == (hoje.year, hoje.month),
@@ -25096,6 +25101,25 @@ def register_routes(app):
         reg.valor, reg.atualizado_em, reg.atualizado_por = round(valor, 2), datetime.utcnow(), current_user.nome
         db.session.commit()
         return _resp_faturamento(True, f"Faturamento realizado de {MESES_PT_EXTENSO[mes - 1]}/{ano}: {_moeda_brl_py(reg.valor)}.", ano, mes)
+
+    @app.route("/faturamento/comentario", methods=["POST"])
+    @requer_role("ADMIN", "PCP")
+    def faturamento_comentario():
+        """Comentário do mês (explica o desvio projetado × realizado). Texto vazio apaga o comentário."""
+        ano, mes = _ano_mes_args()
+        texto = (request.form.get("texto") or "").strip()[:1500]
+        reg = FaturamentoComentarioMes.query.filter_by(ano=ano, mes=mes).first()
+        if not texto:
+            if reg is not None:
+                db.session.delete(reg)
+                db.session.commit()
+            return _resp_faturamento(True, f"Comentário de {MESES_PT_EXTENSO[mes - 1]}/{ano} removido.", ano, mes)
+        if reg is None:
+            reg = FaturamentoComentarioMes(ano=ano, mes=mes)
+            db.session.add(reg)
+        reg.texto, reg.atualizado_em, reg.atualizado_por = texto, datetime.utcnow(), current_user.nome
+        db.session.commit()
+        return _resp_faturamento(True, f"Comentário de {MESES_PT_EXTENSO[mes - 1]}/{ano} salvo.", ano, mes)
 
     @app.route("/faturamento/realizado/valor/remover", methods=["POST"])
     @requer_role("ADMIN", "PCP")

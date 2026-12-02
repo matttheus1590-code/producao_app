@@ -26,6 +26,11 @@
   .fp-tag { font-size: .7rem; font-weight: 700; padding: .1rem .45rem; border-radius: 999px; white-space: nowrap; }
   .fp-ruim { background: #fde2e0; color: #8a1c14; } .fp-ok { background: #d1f0dc; color: #0b5a2b; } .fp-pend { background: #fff0c2; color: #7a5a00; } .fp-fora { background: #e3e8f4; color: #1b2a4a; }
   .fp-sec { font-weight: 700; font-size: .95rem; }
+  .fp-coment { border: 0; background: none; padding: 0 .2rem; font-size: .95rem; line-height: 1; }
+  .fp-coment.tem { background: #fff0c2; border-radius: .4rem; padding: .1rem .3rem; }
+  .fp-coment.vazio { opacity: .3; } .fp-coment.vazio:hover { opacity: .8; }
+  #fpTip { position: fixed; z-index: 2000; max-width: 22rem; background: #1b2a4a; color: #fff; border-radius: .5rem; padding: .5rem .7rem; font-size: .82rem; line-height: 1.35; box-shadow: 0 4px 14px rgba(0,0,0,.25); white-space: pre-wrap; display: none; pointer-events: none; }
+  #fpTip small { display: block; opacity: .7; margin-top: .3rem; font-size: .72rem; }
   .fp-obs { font-size: .78rem; color: #4a5568; background: #eef3fb; border-radius: .5rem; padding: .35rem .6rem; line-height: 1.25; }
   .fp-sub { font-size: .76rem; color: #6c757d; }
   .cn-linha { display: flex; align-items: center; gap: .5rem; padding: .22rem 0; font-size: .85rem; }
@@ -61,7 +66,7 @@
 <div class="row g-3 mb-4">
   <div class="col-lg-5 order-2 order-lg-1"><div class="card h-100"><div class="card-body p-2">
     <div class="table-responsive"><table class="table table-sm align-middle mb-0 fp-tabela" id="fpTabela">
-      <thead><tr><th>Mês <span class="text-muted fw-normal small">(R$)</span></th><th class="fp-num lh-sm">Faturamento<br>projetado</th><th class="fp-num lh-sm">Faturamento<br>realizado</th><th class="fp-num">%</th></tr></thead>
+      <thead><tr><th>Mês <span class="text-muted fw-normal small">(R$)</span></th><th class="fp-num lh-sm">Faturamento<br>projetado</th><th class="fp-num lh-sm">Faturamento<br>realizado</th><th class="fp-num">%</th><th></th></tr></thead>
       <tbody></tbody><tfoot></tfoot>
     </table></div>
     <div class="px-2 pt-3">
@@ -184,6 +189,21 @@
     <div id="cnMensalBox" style="display:none;height:300px"><canvas id="cnGrafico"></canvas></div>
   </div></div></div>
 </div>
+<div id="fpTip"></div>
+<div class="modal fade" id="fpModalComent" tabindex="-1" aria-hidden="true"><div class="modal-dialog modal-dialog-centered"><div class="modal-content">
+  <div class="modal-header py-2"><h6 class="modal-title" id="fpComentTitulo">💬 Comentário</h6><button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button></div>
+  <div class="modal-body">
+    <div id="fpComentResumo" class="small text-muted mb-2"></div>
+    {% if pode_enviar %}
+    <textarea class="form-control" id="fpComentTexto" rows="5" maxlength="1500" placeholder="Ex.: Setembro foi projetado pela produção em R$ 680 mil, mas projetos especiais geraram R$ 1,4 mi a mais de faturamento."></textarea>
+    <div class="form-text">Aparece ao passar o mouse sobre o 💬 do mês. Deixe vazio e salve para apagar.</div>
+    {% else %}
+    <div id="fpComentLeitura" style="white-space:pre-wrap"></div>
+    {% endif %}
+    <div class="fp-sub mt-2" id="fpComentAutor"></div>
+  </div>
+  {% if pode_enviar %}<div class="modal-footer py-2"><button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button><button type="button" class="btn btn-success btn-sm" id="fpComentSalvar">Salvar comentário</button></div>{% endif %}
+</div></div></div>
 {% endblock %}
 
 {% block scripts %}
@@ -208,6 +228,10 @@
   var NOMES = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
   function corPct(p) { return p === null ? "#adb5bd" : (p >= 100 ? "#198754" : (p >= 90 ? "#e0a800" : "#c0392b")); }
 
+  function btnComent(m) {
+    if (m.comentario) return '<button type="button" class="fp-coment tem" data-coment="' + m.mes + '" aria-label="Ver comentário">💬</button>';
+    return PODE ? '<button type="button" class="fp-coment vazio" data-coment="' + m.mes + '" title="Adicionar comentário a este mês" aria-label="Adicionar comentário">💬</button>' : "";
+  }
   function renderTabela() {
     var corpo = FA.meses.map(function (m) {
       var cls = (m.mes === estado.mes ? "ativo " : "") + (m.atual ? "atual" : "");
@@ -218,13 +242,13 @@
         '<button type="button" class="btn btn-outline-success btn-sm py-0 px-1" style="font-size:.72rem" data-incluir="' + m.mes + '" title="Digitar o total do faturamento realizado deste mês">✏️ incluir</button>' :
         '<span class="text-muted">—</span>');
       return '<tr data-mes="' + m.mes + '" class="' + cls + '"><td class="fw-bold">' + m.label + '</td><td class="fp-num">' + (m.projetado ? n0(m.projetado) : '<span class="text-muted">—</span>') +
-        '</td><td class="fp-num">' + real + '</td><td class="fp-num">' + pct + "</td></tr>";
+        '</td><td class="fp-num">' + real + '</td><td class="fp-num">' + pct + "</td><td>" + btnComent(m) + "</td></tr>";
     }).join("");
     document.querySelector("#fpTabela tbody").innerHTML = corpo;
     var pct = FA.acum_pct;
     document.querySelector("#fpTabela tfoot").innerHTML =
-      '<tr class="table-light fw-bold"><td>Ano</td><td class="fp-num">' + n0(FA.projetado_ano) + '</td><td class="fp-num">' + (FA.acum_meses ? n0(FA.acum_realizado) : "—") + '</td><td class="fp-num"></td></tr>' +
-      (FA.acum_meses ? '<tr class="text-muted"><td colspan="4" class="small">Realizado de ' + FA.acum_meses + ' mês(es) ' + (pct === null ? "" : "= <b style='color:" + corPct(pct) + "'>" + pct.toFixed(0) + "%</b> do projetado desses meses") + "</td></tr>" : "");
+      '<tr class="table-light fw-bold"><td>Ano</td><td class="fp-num">' + n0(FA.projetado_ano) + '</td><td class="fp-num">' + (FA.acum_meses ? n0(FA.acum_realizado) : "—") + '</td><td class="fp-num"></td><td></td></tr>' +
+      (FA.acum_meses ? '<tr class="text-muted"><td colspan="5" class="small">Realizado de ' + FA.acum_meses + ' mês(es) ' + (pct === null ? "" : "= <b style='color:" + corPct(pct) + "'>" + pct.toFixed(0) + "%</b> do projetado desses meses") + "</td></tr>" : "");
   }
 
   function renderFoco() {
@@ -434,6 +458,36 @@
     if (b) { cn.visao = b.dataset.visao; cnRender(); }
   });
 
+  /* comentário do mês: passar o mouse mostra; clicar abre a janelinha */
+  var comentMes = null, modalC = null;
+  function abrirComent(mes) {
+    var m = FA.meses[mes - 1]; comentMes = mes;
+    $("fpComentTitulo").textContent = "💬 " + NOMES[mes - 1] + "/" + ANO + " — comentário";
+    $("fpComentResumo").innerHTML = "Projetado <b>" + brlK(m.projetado) + "</b> · Realizado <b>" + (m.realizado === null ? "—" : brlK(m.realizado)) + "</b>" + (m.pct === null ? "" : " · " + m.pct.toFixed(0) + "%");
+    if (PODE) { $("fpComentTexto").value = m.comentario || ""; } else { $("fpComentLeitura").textContent = m.comentario || ""; }
+    $("fpComentAutor").textContent = m.comentario_por ? "Por " + m.comentario_por + " em " + m.comentario_em : "";
+    if (!modalC) modalC = new bootstrap.Modal($("fpModalComent"));
+    modalC.show();
+    if (PODE) setTimeout(function () { $("fpComentTexto").focus(); }, 300);
+  }
+  if (PODE) $("fpComentSalvar").onclick = function () {
+    var fd = new FormData(); fd.append("ano", ANO); fd.append("mes", comentMes); fd.append("texto", $("fpComentTexto").value);
+    fetch("{{ url_for('faturamento_comentario') }}", { method: "POST", body: fd, headers: { "X-Requested-With": "fetch" } })
+      .then(function (r) { if (r.ok) location.href = "?ano=" + ANO + "&mes=" + estado.mes; else alert("Não consegui salvar o comentário."); });
+  };
+  var tip = $("fpTip");
+  document.addEventListener("mouseover", function (e) {
+    var b = e.target.closest("#fpTabela .fp-coment.tem");
+    if (!b) return;
+    var m = FA.meses[parseInt(b.dataset.coment, 10) - 1];
+    tip.innerHTML = esc(m.comentario) + (m.comentario_por ? "<small>" + esc(m.comentario_por) + " · " + esc(m.comentario_em) + "</small>" : "");
+    tip.style.display = "block";
+    var r = b.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left - w / 2)) + "px";
+    tip.style.top = (r.top - h - 8 > 8 ? r.top - h - 8 : r.bottom + 8) + "px";
+  });
+  document.addEventListener("mouseout", function (e) { if (e.target.closest("#fpTabela .fp-coment.tem")) tip.style.display = "none"; });
+
   /* digitar o total direto na tabela do ano */
   function editarInline(btn) {
     var mes = parseInt(btn.dataset.incluir, 10), td = btn.closest("td"), atual = FA.meses[mes - 1].realizado;
@@ -466,6 +520,8 @@
   }
 
   document.addEventListener("click", function (e) {
+    var cm = e.target.closest("#fpTabela [data-coment]");
+    if (cm) { e.stopPropagation(); tip.style.display = "none"; abrirComent(parseInt(cm.dataset.coment, 10)); return; }
     var inc = e.target.closest("#fpTabela [data-incluir]");
     if (inc) { e.stopPropagation(); editarInline(inc); return; }
     var el = e.target.closest("#fpTabela [data-mes]");

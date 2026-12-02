@@ -266,3 +266,30 @@ def test_valor_manual_via_fetch_e_validacoes(app, plano):
         for r in FaturamentoRealizadoManual.query.filter_by(ano=2026, mes=11).all():
             db.session.delete(r)
         db.session.commit()
+
+
+def test_comentario_por_mes(app, plano):
+    from models import FaturamentoComentarioMes
+    import app as A
+    with app.app_context():
+        FaturamentoComentarioMes.query.filter_by(ano=2026, mes=9).delete()
+        db.session.commit()
+    c = app.test_client()
+    entrar(c, "t_pcp")
+    texto = "Setembro foi projetado em R$ 680 mil, mas projetos especiais geraram R$ 1,4 mi a mais."
+    t = token_do_html(c.get("/").get_data(as_text=True))
+    r = c.post("/faturamento/comentario", data={"ano": "2026", "mes": "9", "texto": texto}, headers={"X-Requested-With": "fetch", "X-CSRF-Token": t})
+    assert r.status_code == 200 and r.get_json()["ok"]
+    with app.app_context():
+        m = A._faturamento_projetado_x_realizado(2026)["meses"][8]
+        assert m["comentario"] == texto and m["comentario_por"]
+    # todo mundo que abre a tela vê o comentário (leitura); só ADMIN/PCP edita
+    c2 = app.test_client()
+    entrar(c2, "t_gestao")
+    assert "projetos especiais" in c2.get("/faturamento?ano=2026&mes=9").get_data(as_text=True)
+    t2 = token_do_html(c2.get("/").get_data(as_text=True))
+    assert c2.post("/faturamento/comentario", data={"ano": "2026", "mes": "9", "texto": "x"}, headers={"X-CSRF-Token": t2}).status_code in (400, 403)
+    # texto vazio apaga
+    c.post("/faturamento/comentario", data={"ano": "2026", "mes": "9", "texto": "   "}, headers={"X-Requested-With": "fetch", "X-CSRF-Token": t})
+    with app.app_context():
+        assert A._faturamento_projetado_x_realizado(2026)["meses"][8]["comentario"] == ""
