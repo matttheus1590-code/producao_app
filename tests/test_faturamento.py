@@ -1,0 +1,126 @@
+"""Faturamento e Projeção (Bruno, 02/12/2026): projetado (Listagem Geral) × realizado (planilha do Fiscal)."""
+import io
+import json
+
+import pytest
+
+import faturamento_realizado as F
+from conftest import entrar, token_do_html
+from models import FaturamentoRealizadoMes, ItemPedido, Pedido, db
+
+CSV_FISCAL = (
+    "Nº NF;Data Emissão;Cliente;Pedido;Valor Total NF;Situação\n"
+    "8100;03/12/2026;DELP;9101;3.000,00;Autorizada\n"
+    "8101;05/12/2026;PRIO;9199;1.000,50;Autorizada\n"
+    "8102;06/12/2026;CANCELADA SA;9102;50.000,00;Cancelada\n"
+    "TOTAL;;;;54.000,50;\n"
+).encode("utf-8")
+
+
+@pytest.fixture()
+def plano(app):
+    """Dois pedidos planejados em DEZ/2026 na Listagem Geral: 9101 (R$ 4.000) e 9102 (R$ 6.000)."""
+    with app.app_context():
+        ItemPedido.query.filter(ItemPedido.planejamento_semanal.like("%DEZ / 2026")).delete(synchronize_session=False)
+        for pv, cli, q, c in (("9101", "DELP", 2, 2000.0), ("9102", "OUTRO", 3, 2000.0)):
+            p = Pedido.query.filter_by(pedido_venda=pv).first() or Pedido(pedido_venda=pv, cliente=cli)
+            if p.id is None:
+                db.session.add(p)
+            p.itens.append(ItemPedido(descricao_produto="X", quantidade=q, custo_unitario=c, planejamento_semanal="SEMANA 01 / DEZ / 2026"))
+        FaturamentoRealizadoMes.query.filter_by(ano=2026, mes=12).delete()
+        db.session.commit()
+
+
+def _post(c, url, **dados):
+    t = token_do_html(c.get("/").get_data(as_text=True))
+    return c.post(url, data=dict(dados, csrf_token=t), content_type="multipart/form-data")
+
+
+def test_leitor_formatos_brasileiros():
+    r = F.ler(CSV_FISCAL, "dez.csv")
+    assert [x["nf"] for x in r["linhas"]] == ["8100", "8101"]   # cancelada e TOTAL ignoradas
+    assert r["total"] == 4000.50 and r["colunas"]["valor"] == "Valor Total NF" and r["colunas"]["pedido"] == "Pedido"
+    assert F.num_br("R$ 1.234,56") == 1234.56 and F.num_br("(10,00)") == -10 and F.num_br("abc") is None
+
+
+def test_leitor_sem_coluna_de_valor_pede_escolha():
+    with pytest.raises(F.SemColunaValor):
+        F.ler("a;b\n1;2\n".encode(), "x.csv")
+    r = F.ler("nota;qtd;vl liq\n1;2;10,50\n2;1;3,00\n".encode(), "x.csv", mapa={"valor": 2})
+    assert r["total"] == 13.5
+
+
+def test_leitor_recusa_arquivo_estranho():
+    with pytest.raises(F.ErroPlanilha):
+        F.ler(b"%PDF", "nota.pdf")
+
+
+def test_tela_abre_e_mostra_projetado_do_mes(app, plano):
+    c = app.test_client()
+    entrar(c, "t_admin")
+    r = c.get("/faturamento?ano=2026&mes=12")
+    assert r.status_code == 200 and "Projetado" in r.get_data(as_text=True)
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    assert d["projetado"] == 10000.0 and d["n_pedidos"] == 2 and d["realizado"] is None and d["pct"] is None
+
+
+def test_envio_da_planilha_compara_com_o_projetado(app, plano):
+    c = app.test_client()
+    entrar(c, "t_pcp")
+    r = _post(c, "/faturamento/realizado", ano="2026", mes="12", planilha=(io.BytesIO(CSV_FISCAL), "dez.csv"))
+    assert r.status_code == 302
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    assert d["realizado"] == 4000.5 and d["pct"] == 40.0 and d["diferenca"] == -5999.5
+    # cruzamento por pedido: 9101 faturado, 9102 não; 9199 faturado fora do plano
+    por_pv = {p["pedido_venda"]: p["faturado"] for p in d["projetados"]}
+    assert por_pv == {"9101": True, "9102": False}
+    assert d["nao_faturados_n"] == 1 and d["fora_do_plano_n"] == 1 and d["fora_do_plano_valor"] == 1000.5
+    # enviar de novo SUBSTITUI (não soma)
+    _post(c, "/faturamento/realizado", ano="2026", mes="12", planilha=(io.BytesIO(CSV_FISCAL), "dez.csv"))
+    assert c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()["realizado"] == 4000.5
+    with app.app_context():
+        assert FaturamentoRealizadoMes.query.filter_by(ano=2026, mes=12).count() == 1
+    # resumo do ano: o mês de dezembro aparece com o realizado
+    html = c.get("/faturamento?ano=2026&mes=12").get_data(as_text=True)
+    assert "dez.csv" in html or "4000.5" in html
+
+
+def test_planilha_sem_valor_fica_pendente_e_colunas_corrigem(app, plano):
+    c = app.test_client()
+    entrar(c, "t_admin")
+    _post(c, "/faturamento/realizado", ano="2026", mes="12", planilha=(io.BytesIO("nota;qtd;vl liq\n1;2;10,50\n".encode()), "x.csv"))
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    assert d["realizado"] is None and d["planilha"]["colunas_pendentes"] is True
+    _post(c, "/faturamento/realizado/colunas", ano="2026", mes="12", col_valor="2", col_nf="0")
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    assert d["realizado"] == 10.5 and d["planilha"]["colunas_pendentes"] is False
+
+
+def test_remover_planilha(app, plano):
+    c = app.test_client()
+    entrar(c, "t_admin")
+    _post(c, "/faturamento/realizado", ano="2026", mes="12", planilha=(io.BytesIO(CSV_FISCAL), "dez.csv"))
+    _post(c, "/faturamento/realizado/remover", ano="2026", mes="12")
+    assert c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()["realizado"] is None
+
+
+@pytest.mark.parametrize("usuario,pode", [("t_admin", True), ("t_pcp", True), ("t_lider", False), ("t_gestao", False), ("t_comercial", False)])
+def test_quem_pode_enviar_a_planilha(app, plano, usuario, pode):
+    c = app.test_client()
+    entrar(c, usuario)
+    t = token_do_html(c.get("/").get_data(as_text=True))
+    r = c.post("/faturamento/realizado", data={"ano": "2026", "mes": "12", "csrf_token": t, "planilha": (io.BytesIO(CSV_FISCAL), "dez.csv")},
+               content_type="multipart/form-data")
+    assert (r.status_code == 302) is pode
+    if not pode:
+        assert r.status_code in (400, 403)
+    if not pode:
+        with app.app_context():
+            assert FaturamentoRealizadoMes.query.filter_by(ano=2026, mes=12).count() == 0
+
+
+def test_exportar_excel(app, plano):
+    c = app.test_client()
+    entrar(c, "t_admin")
+    r = c.get("/faturamento/exportar.xlsx?ano=2026")
+    assert r.status_code == 200 and r.data[:2] == b"PK" and "xlsx" in r.headers["Content-Disposition"]

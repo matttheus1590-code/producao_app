@@ -26,11 +26,14 @@ import logistica_api
 import seguranca
 import regras_prazo
 import autorizacao_faturamento as autfat
+import faturamento_realizado as fatreal
 from extensions import db, login_manager
 from models import (
     APONTAMENTO_MOTIVOS_PAUSA,
     AutorizacaoFaturamento,
     AutorizacaoVolume,
+    FaturamentoRealizadoLinha,
+    FaturamentoRealizadoMes,
     Apontamento,
     ApontamentoEvento,
     _MESES_ABREV_PCP,
@@ -11834,6 +11837,143 @@ def _dados_faturamento_projecao(ano, mes, cliente=None, regiao=None, vendedor=No
         "fat_pend_itens": fat_pend_itens, "carteira_estacao": carteira_estacao,
         "carteira_total": round(sum(r["valor"] for r in carteira_estacao), 2),
     }
+
+
+def _moeda_brl_py(valor):
+    return "R$ " + "{:,.2f}".format(valor or 0).replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _faturamento_projetado_x_realizado(ano, hoje=None):
+    """Tela "Faturamento e Projeção" (Bruno, 02/12/2026: "projetado conforme listagem; no fim do mês
+    eu incluo a planilha do fiscal; quero projetado do mês x realizado").
+
+    PROJETADO = planejamento PCP da Listagem Geral (a mesma base do card "Faturamento previsto" do
+    Painel, via `_resumo_mes_pcp`). REALIZADO = só o que vem da planilha do Fiscal enviada na tela
+    (FaturamentoRealizadoMes); mês sem planilha fica "sem realizado" (None), nunca zero inventado.
+    Devolve os 12 meses do ano + o resumo do acumulado dos meses que já têm realizado."""
+    hoje = hoje or date.today()
+    enviados = {r.mes: r for r in FaturamentoRealizadoMes.query.filter_by(ano=ano).all()}
+    meses, resumos = [], {}
+    for m in range(1, 13):
+        r = _resumo_mes_pcp(ano, m)
+        resumos[m] = r
+        env = enviados.get(m)
+        realizado = None if (env is None or env.colunas_pendentes) else round(env.total, 2)
+        proj = r["valor_total"]
+        pos = (ano, m) <=(hoje.year, hoje.month)
+        meses.append({
+            "mes": m, "label": MESES_PT[m - 1], "label_ext": MESES_PT_EXTENSO[m - 1],
+            "projetado": proj, "pedidos": r["pedidos_total"],
+            "realizado": realizado,
+            "diferenca": None if realizado is None else round(realizado - proj, 2),
+            "pct": None if realizado is None or not proj else round(100 * realizado / proj, 1),
+            "tem_planilha": env is not None,
+            "colunas_pendentes": bool(env and env.colunas_pendentes),
+            "atual": (ano, m) == (hoje.year, hoje.month),
+            "passado": (ano, m) < (hoje.year, hoje.month),
+            "futuro": not pos,
+            "aguardando": (ano, m) < (hoje.year, hoje.month) and env is None and proj > 0,
+        })
+    com = [x for x in meses if x["realizado"] is not None]
+    proj_com = round(sum(x["projetado"] for x in com), 2)
+    real_com = round(sum(x["realizado"] for x in com), 2)
+    return {
+        "ano": ano, "meses": meses, "resumos": resumos, "enviados": enviados,
+        "projetado_ano": round(sum(x["projetado"] for x in meses), 2),
+        "acum_projetado": proj_com, "acum_realizado": real_com, "acum_meses": len(com),
+        "acum_pct": round(100 * real_com / proj_com, 1) if proj_com else None,
+    }
+
+
+def _faturamento_detalhe_mes(ano, mes, resumo=None):
+    """Detalhe de UM mês: pedidos projetados (Listagem Geral) e notas realizadas (planilha do Fiscal).
+    Se a planilha tem a coluna de pedido, cada pedido projetado ganha `faturado` (True/False) e as
+    notas de pedidos que NÃO estavam no plano do mês aparecem em `fora_do_plano`."""
+    resumo = resumo or _resumo_mes_pcp(ano, mes)
+    env = FaturamentoRealizadoMes.query.filter_by(ano=ano, mes=mes).first()
+    linhas = list(env.linhas) if env and not env.colunas_pendentes else []
+
+    def _base(pv):
+        return logistica_api.base_do_pedido(_normalizar_pedido_venda(pv or ""))
+
+    nos_faturados = {_base(l.pedido) for l in linhas if l.pedido}
+    usa_pedido = bool(nos_faturados)
+    plano = sorted(resumo["lista_finalizados"] + resumo["lista_em_aberto"], key=lambda p: -p["valor"])
+    bases_plano = set()
+    projetados = []
+    for p in plano:
+        b = _base(p["pedido_venda"])
+        bases_plano.add(b)
+        projetados.append({
+            "pedido_venda": p["pedido_venda"], "cliente": p["cliente"], "valor": p["valor"],
+            "liberado": bool(p["finalizado"]),
+            "data_prevista": p["data_prevista_pcp"].strftime("%d/%m") if p.get("data_prevista_pcp") else "",
+            "faturado": (b in nos_faturados) if usa_pedido else None,
+        })
+    realizados = [{"nf": l.nf or "", "data": l.data.strftime("%d/%m/%Y") if l.data else "", "cliente": l.cliente or "",
+                   "pedido": l.pedido or "", "valor": l.valor,
+                   "no_plano": (_base(l.pedido) in bases_plano) if (usa_pedido and l.pedido) else None} for l in linhas]
+    fora = [r for r in realizados if r["no_plano"] is False]
+    meta = None
+    if env is not None:
+        info = json.loads(env.colunas_json) if env.colunas_json else {}
+        fora_mes = sum(1 for l in linhas if l.data and (l.data.year, l.data.month) != (ano, mes))
+        meta = {
+            "arquivo": env.arquivo_nome, "n_linhas": env.n_linhas, "n_nfs": env.n_nfs, "total": round(env.total, 2),
+            "enviado_em": env.enviado_em.strftime("%d/%m/%Y %H:%M") if env.enviado_em else "", "enviado_por": env.enviado_por or "",
+            "colunas": info.get("colunas", {}), "avisos": list(info.get("avisos", [])),
+            "cabecalhos": info.get("cabecalhos", []), "mapa": info.get("mapa", {}),
+            "colunas_pendentes": bool(env.colunas_pendentes),
+        }
+        if fora_mes and linhas:
+            meta["avisos"].append(f"{fora_mes} de {len(linhas)} notas têm data fora de {MESES_PT_EXTENSO[mes - 1]}/{ano} — confira se a planilha é do mês certo.")
+    proj_total = resumo["valor_total"]
+    real_total = None if env is None or env.colunas_pendentes else round(env.total, 2)
+    return {
+        "ano": ano, "mes": mes, "label": f"{MESES_PT_EXTENSO[mes - 1]}/{ano}",
+        "projetado": proj_total, "n_pedidos": resumo["pedidos_total"],
+        "liberado_pcp": resumo["valor_finalizado"], "em_aberto_pcp": resumo["valor_em_aberto"],
+        "realizado": real_total,
+        "diferenca": None if real_total is None else round(real_total - proj_total, 2),
+        "pct": None if real_total is None or not proj_total else round(100 * real_total / proj_total, 1),
+        "projetados": projetados, "realizados": realizados, "usa_pedido": usa_pedido,
+        "fora_do_plano_n": len(fora), "fora_do_plano_valor": round(sum(r["valor"] for r in fora), 2),
+        "nao_faturados_n": sum(1 for p in projetados if p["faturado"] is False),
+        "nao_faturados_valor": round(sum(p["valor"] for p in projetados if p["faturado"] is False), 2),
+        "planilha": meta,
+    }
+
+
+def _salvar_planilha_faturamento(ano, mes, conteudo, nome, usuario, mapa=None):
+    """Lê e grava (substituindo) a planilha do Fiscal do mês. Devolve (registro, mensagem_de_erro|None).
+    Sem coluna de valor detectável, grava o arquivo com `colunas_pendentes` para a tela deixar escolher."""
+    reg = FaturamentoRealizadoMes.query.filter_by(ano=ano, mes=mes).first()
+    if reg is None:
+        reg = FaturamentoRealizadoMes(ano=ano, mes=mes)
+        db.session.add(reg)
+    try:
+        r = fatreal.ler(conteudo, nome, mapa)
+        pendente = False
+    except fatreal.SemColunaValor as e:
+        try:
+            cab = fatreal.cabecalhos(conteudo, nome)
+        except fatreal.ErroPlanilha:
+            cab = []
+        r = {"linhas": [], "mapa": {}, "colunas": {}, "avisos": [str(e)], "total": 0.0, "n_nfs": 0, "cabecalhos": cab}
+        pendente = True
+    except fatreal.ErroPlanilha as e:
+        db.session.rollback()
+        return None, str(e)
+    reg.arquivo_nome, reg.arquivo_bytes = (nome or "planilha")[:200], conteudo
+    reg.total, reg.n_linhas, reg.n_nfs = r["total"], len(r["linhas"]), r["n_nfs"]
+    reg.colunas_pendentes = pendente
+    reg.colunas_json = json.dumps({"mapa": r["mapa"], "colunas": r["colunas"], "avisos": r["avisos"],
+                                   "cabecalhos": [[j, c] for j, c in r["cabecalhos"]]}, ensure_ascii=False)
+    reg.enviado_em, reg.enviado_por = datetime.utcnow(), usuario
+    reg.linhas[:] = [FaturamentoRealizadoLinha(data=x["data"], nf=x["nf"][:40], cliente=x["cliente"][:200],
+                                              pedido=x["pedido"][:60], valor=x["valor"]) for x in r["linhas"]]
+    db.session.commit()
+    return reg, None
 
 
 def _catalogo_relatorios():
@@ -24692,35 +24832,110 @@ def register_routes(app):
         # Centro de Comando (03/11/2026): Gargalos virou seção da tela "Alertas e Gargalos".
         return redirect(url_for("alertas") + "#gargalos")
 
+    def _ano_mes_args():
+        hoje = date.today()
+        ano = request.values.get("ano", hoje.year, type=int)
+        mes = request.values.get("mes", hoje.month, type=int)
+        if not (2000 <= ano <= 2100):
+            ano = hoje.year
+        if not (1 <= mes <= 12):
+            mes = hoje.month
+        return ano, mes
+
     @app.route("/faturamento")
     @login_required
     def faturamento():
-        hoje = date.today()
-        ano = request.args.get("ano", hoje.year, type=int)
-        mes = request.args.get("mes", hoje.month, type=int)
-        if not (1 <= mes <= 12):
-            mes = hoje.month
-
-        cliente = request.args.get("cliente", "").strip()
-        regiao = request.args.get("regiao", "").strip()
-        vendedor = request.args.get("vendedor", "").strip()
-
-        dados = _faturamento_detalhado(ano, mes, cliente=cliente or None, regiao=regiao or None, vendedor=vendedor or None)
-
-        mes_anterior_ano, mes_anterior_mes = (ano, mes - 1) if mes > 1 else (ano - 1, 12)
-        mes_seguinte_ano, mes_seguinte_mes = (ano, mes + 1) if mes < 12 else (ano + 1, 1)
-
+        """Faturamento e Projeção (redesenhada em 02/12/2026): projetado (Listagem Geral) × realizado
+        (planilha do Fiscal enviada aqui). Um mês em foco + tabela do ano; o detalhe troca sem recarregar."""
+        ano, mes = _ano_mes_args()
+        dados = _faturamento_projetado_x_realizado(ano)
+        detalhe = _faturamento_detalhe_mes(ano, mes, dados["resumos"][mes])
+        resumo_ano = {k: v for k, v in dados.items() if k not in ("resumos", "enviados")}
         return render_template(
-            "faturamento.html",
-            ano=ano,
-            mes=mes,
-            mes_label=f"{MESES_PT[mes - 1]}/{ano}",
-            mes_anterior=dict(ano=mes_anterior_ano, mes=mes_anterior_mes),
-            mes_seguinte=dict(ano=mes_seguinte_ano, mes=mes_seguinte_mes),
-            filtros=dict(cliente=cliente, regiao=regiao, vendedor=vendedor),
-            fp=_dados_faturamento_projecao(ano, mes, cliente, regiao, vendedor),
-            **dados,
+            "faturamento.html", ano=ano, mes=mes, fa=resumo_ano, detalhe=detalhe,
+            pode_enviar=current_user.role in ("ADMIN", "PCP"), anos=list(range(date.today().year - 2, date.today().year + 2)),
         )
+
+    @app.route("/faturamento/mes.json")
+    @login_required
+    def faturamento_mes_json():
+        ano, mes = _ano_mes_args()
+        return jsonify(_faturamento_detalhe_mes(ano, mes))
+
+    @app.route("/faturamento/realizado", methods=["POST"])
+    @requer_role("ADMIN", "PCP")
+    def faturamento_realizado_enviar():
+        ano, mes = _ano_mes_args()
+        arq = request.files.get("planilha")
+        destino = url_for("faturamento", ano=ano, mes=mes)
+        if arq is None or not arq.filename:
+            flash("Escolha a planilha do Fiscal para enviar.", "warning")
+            return redirect(destino)
+        reg, erro = _salvar_planilha_faturamento(ano, mes, arq.read(fatreal.MAX_BYTES + 1), arq.filename, current_user.nome)
+        if erro:
+            flash(erro, "danger")
+        elif reg.colunas_pendentes:
+            flash("Recebi a planilha, mas não achei a coluna do valor. Escolha abaixo qual coluna é o valor faturado.", "warning")
+        else:
+            flash(f"Planilha de {MESES_PT_EXTENSO[mes - 1]}/{ano} recebida: {reg.n_linhas} notas, total {_moeda_brl_py(reg.total)}.", "success")
+        return redirect(destino)
+
+    @app.route("/faturamento/realizado/colunas", methods=["POST"])
+    @requer_role("ADMIN", "PCP")
+    def faturamento_realizado_colunas():
+        ano, mes = _ano_mes_args()
+        reg = FaturamentoRealizadoMes.query.filter_by(ano=ano, mes=mes).first()
+        destino = url_for("faturamento", ano=ano, mes=mes)
+        if reg is None or not reg.arquivo_bytes:
+            flash("Envie a planilha primeiro.", "warning")
+            return redirect(destino)
+        mapa = {}
+        for papel in ("valor", "nf", "data", "cliente", "pedido", "situacao"):
+            v = (request.form.get("col_" + papel) or "").strip()
+            mapa[papel] = int(v) if v.isdigit() else None
+        _, erro = _salvar_planilha_faturamento(ano, mes, reg.arquivo_bytes, reg.arquivo_nome, current_user.nome, mapa=mapa)
+        flash(erro or "Colunas atualizadas.", "danger" if erro else "success")
+        return redirect(destino)
+
+    @app.route("/faturamento/realizado/remover", methods=["POST"])
+    @requer_role("ADMIN", "PCP")
+    def faturamento_realizado_remover():
+        ano, mes = _ano_mes_args()
+        reg = FaturamentoRealizadoMes.query.filter_by(ano=ano, mes=mes).first()
+        if reg is not None:
+            db.session.delete(reg)
+            db.session.commit()
+            flash(f"Planilha de {MESES_PT_EXTENSO[mes - 1]}/{ano} removida.", "success")
+        return redirect(url_for("faturamento", ano=ano, mes=mes))
+
+    @app.route("/faturamento/exportar.xlsx")
+    @login_required
+    def faturamento_exportar_xlsx():
+        ano, _ = _ano_mes_args()
+        dados = _faturamento_projetado_x_realizado(ano)
+        wb = Workbook()
+        ws = wb.active
+        ws.title = f"Projetado x Realizado {ano}"
+        ws.append(["Mês", "Projetado (Listagem Geral)", "Realizado (Fiscal)", "Diferença", "% atingido", "Pedidos planejados"])
+        for m in dados["meses"]:
+            ws.append([m["label_ext"], m["projetado"], m["realizado"], m["diferenca"],
+                       None if m["pct"] is None else m["pct"] / 100, m["pedidos"]])
+        ws.append(["TOTAL DO ANO", dados["projetado_ano"], dados["acum_realizado"], None, None, None])
+        for linha in ws.iter_rows(min_row=2, min_col=2, max_col=4):
+            for c in linha:
+                c.number_format = '"R$" #,##0.00'
+        for linha in ws.iter_rows(min_row=2, min_col=5, max_col=5):
+            for c in linha:
+                c.number_format = "0.0%"
+        ws.column_dimensions["A"].width = 16
+        for col in "BCDEF":
+            ws.column_dimensions[col].width = 26
+        for c in ws[1]:
+            c.font = Font(bold=True)
+        buf = io.BytesIO()
+        wb.save(buf)
+        return Response(buf.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": f'attachment; filename="faturamento_projetado_x_realizado_{ano}.xlsx"'})
 
     @app.route("/logistica")
     @login_required

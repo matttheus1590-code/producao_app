@@ -2639,3 +2639,40 @@ class AutorizacaoVolume(db.Model):
     altura = db.Column(db.Float, nullable=True)
     peso_bruto = db.Column(db.Float, nullable=True)
     peso_liquido = db.Column(db.Float, nullable=True)
+
+
+class FaturamentoRealizadoMes(db.Model):
+    """Faturamento REALIZADO de um mês: a planilha do Fiscal que o Bruno envia no fim
+    do mês na tela "Faturamento e Projeção" (02/12/2026). Uma por (ano, mês); enviar de
+    novo substitui. Guarda o arquivo para poder trocar as colunas lidas sem reenviar."""
+
+    __tablename__ = "faturamento_realizado_meses"
+    __table_args__ = (db.UniqueConstraint("ano", "mes", name="uq_fat_realizado_ano_mes"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    ano = db.Column(db.Integer, nullable=False, index=True)
+    mes = db.Column(db.Integer, nullable=False)
+    arquivo_nome = db.Column(db.String(200), nullable=True)
+    arquivo_bytes = db.Column(db.LargeBinary, nullable=True)
+    colunas_json = db.Column(db.Text, nullable=True)  # {"mapa": {papel: idx}, "colunas": {papel: título}, "cabecalhos": [[idx, título]], "avisos": []}
+    total = db.Column(db.Float, nullable=False, default=0.0)
+    n_linhas = db.Column(db.Integer, nullable=False, default=0)
+    n_nfs = db.Column(db.Integer, nullable=False, default=0)
+    colunas_pendentes = db.Column(db.Boolean, nullable=False, default=False)  # valor não detectado: escolher colunas
+    enviado_em = db.Column(db.DateTime, default=datetime.utcnow)
+    enviado_por = db.Column(db.String(120), nullable=True)
+
+    linhas = db.relationship("FaturamentoRealizadoLinha", backref="mes_ref", cascade="all, delete-orphan",
+                             order_by="FaturamentoRealizadoLinha.id")
+
+
+class FaturamentoRealizadoLinha(db.Model):
+    __tablename__ = "faturamento_realizado_linhas"
+
+    id = db.Column(db.Integer, primary_key=True)
+    mes_id = db.Column(db.Integer, db.ForeignKey("faturamento_realizado_meses.id"), nullable=False, index=True)
+    data = db.Column(db.Date, nullable=True)
+    nf = db.Column(db.String(40), nullable=True)
+    cliente = db.Column(db.String(200), nullable=True)
+    pedido = db.Column(db.String(60), nullable=True)
+    valor = db.Column(db.Float, nullable=False, default=0.0)
