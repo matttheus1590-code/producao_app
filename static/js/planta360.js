@@ -46,7 +46,7 @@ function renderLista() {
 /* ------------------------------------------------------------------ layout das áreas (esboço do Bruno) */
 /* UM galpão só, com corredor central (foto do Bruno): x = largura, z = comprimento (o fundo é z negativo).
    Coluna esquerda: Projeto Especial → Corte → Espumagem → Qualidade+Expedição. Coluna direita: Metalmecânica+PIG+Borracha → Silicone → PU.
-   Bloco administrativo (PCP e P&D) na frente. cx/cz = centro, w = largura (x), d = profundidade (z); dy = ajuste do rótulo em pixels. */
+   Abaixo do galpão: PCP e P&D (esquerda) e o Almoxarifado (direita, área ainda a estruturar no sistema); a rua dos caminhões passa na frente de tudo. cx/cz = centro, w = largura (x), d = profundidade (z); dy = ajuste do rótulo em pixels. */
 const GALPAO = { x0: -23, x1: 23, z0: -36, z1: 4, corr: 3 };   // corr = meia-largura do corredor central
 const TZ = -4;                                               // centro da planta (alvo da câmera)
 const LAYOUT = {
@@ -60,8 +60,9 @@ const LAYOUT = {
   borracha:         { cx: 19.67, cz: -30, w: 6.67, d: 12, curto: "Borracha", dy: 22 },
   silicone:         { cx: 13, cz: -18, w: 20, d: 12, curto: "Silicone" },
   pu:               { cx: 13, cz: -4, w: 20, d: 16, curto: "PU" },
-  pcp:              { cx: -6, cz: 17, w: 12, d: 12, curto: "PCP" },
-  pd:               { cx: 6, cz: 17, w: 12, d: 12, curto: "P&D" },
+  pcp:              { cx: -18, cz: 13, w: 10, d: 12, curto: "PCP" },
+  pd:               { cx: -8, cz: 13, w: 10, d: 12, curto: "P&D" },
+  almoxarifado:     { cx: 13, cz: 13, w: 20, d: 12, curto: "Almoxarifado", placeholder: true },
 };
 
 /* ------------------------------------------------------------------ cena */
@@ -227,6 +228,18 @@ const CONSTRUTORES = {
     box(g, 0.2, 2.2, 4, 4.7, 0.2, 0, 0x2d3640); box(g, 0.1, 1.7, 3.6, 4.58, 0.45, 0, 0x2f7fe0, { emi: 0x1f5fe0 });
     pessoa(g, 1.6, 1.2, 0x2f4a73, 0xffffff);
   },
+  almoxarifado(g, w, d) {
+    const rack = (x, z, len, cor) => {
+      for (let i = 0; i <= 3; i++) box(g, 0.15, 3.2, 0.15, x - len / 2 + i * len / 3, 0.2, z, 0x1f5fbf);
+      for (const y of [0.7, 1.7, 2.7]) box(g, len, 0.1, 1.1, x, y, z, 0x9aa7b8);
+      for (const y of [0.8, 1.8]) for (let i = 0; i < 3; i++) box(g, 1.4, 0.7, 0.9, x - len / 3 + i * len / 3, y, z, i % 2 ? cor : 0xc89b63);
+    };
+    rack(-4.8, -3.6, 8.6, 0xd8b078); rack(4.8, -3.6, 8.6, 0xc89b63);
+    rack(-4.8, -0.6, 8.6, 0xc89b63); rack(4.8, -0.6, 8.6, 0xd8b078);
+    paleteComCaixas(g, -7, 3.4, 2); paleteComCaixas(g, -5.4, 3.4, 1, 0xd8b078); paleteComCaixas(g, 6, 3.4, 2, 0xd8b078);
+    box(g, 3.2, 0.9, 1.4, 1, 0.2, 3.5, 0xeef2f6); box(g, 3.2, 0.08, 1.4, 1, 1.1, 3.5, 0x1f5fbf);
+    pessoa(g, 1.2, 2.4, 0x1f5fbf);
+  },
   pd(g, w, d) {
     for (let i = 0; i < 2; i++) { box(g, 4.6, 0.9, 1.4, -1.5, 0.2, -4 + i * 3, 0xeef2f6); box(g, 4.6, 0.08, 1.4, -1.5, 1.1, -4 + i * 3, 0x1f5fbf); }
     box(g, 1.6, 1.4, 1.6, 3, 0.2, -3.3, 0xffffff); box(g, 1.3, 0.8, 0.1, 3, 0.55, -2.45, 0x9fd3ff, { op: 0.5, rough: 0.2 }); box(g, 0.6, 0.6, 0.6, 3, 1.6, -3.3, 0xf26b21);
@@ -264,17 +277,18 @@ function montarCena() {
   scene.add(sol);
 
   // chão geral, ruas e pátio
-  box(scene, 100, 0.4, 92, 0, -0.4, TZ, 0xe6ebf2, { sombra: false });
-  box(scene, 7, 0.1, 84, 30, 0, TZ, 0xc9d1dc, { sombra: false });            // rua leste (caminhões)
-  box(scene, 7, 0.1, 22, -29, 0, -2, 0xc9d1dc, { sombra: false });           // rua oeste (docas)
-  box(scene, 66, 0.1, 7, 0, 0, 7.5, 0xd5dce6, { sombra: false });            // pátio entre galpão e administração
-  // piso do galpão (azul clarinho, como o piso real) + corredor central cinza
-  const G = GALPAO, GW = G.x1 - G.x0, GL = G.z1 - G.z0;
+  box(scene, 100, 0.4, 96, 0, -0.4, TZ + 2, 0xe6ebf2, { sombra: false });
+  box(scene, 104, 0.1, 7, 0, 0, 25, 0xc9d1dc, { sombra: false });            // rua da frente: os caminhões passam aqui
+  for (let x = -48; x < 50; x += 6) box(scene, 2.6, 0.04, 0.2, x, 0.12, 25, 0xf8fafc, { sombra: false });
+  box(scene, 7, 0.1, 40, -29, 0, 5, 0xc9d1dc, { sombra: false });           // acesso às docas (oeste)
+  // piso do galpão (azul clarinho, como o piso real) + corredor central cinza, que desce até a rua
+  const G = GALPAO, GW = G.x1 - G.x0, GL = G.z1 - G.z0, CL = 25 - G.z0;
   box(scene, GW, 0.2, GL, 0, 0, (G.z0 + G.z1) / 2, 0xdce6f4, { sombra: false });
-  box(scene, G.corr * 2, 0.24, GL + 14, 0, 0, G.z0 + (GL + 14) / 2, 0xcbd3de, { sombra: false });
-  for (const sx of [-G.corr, G.corr]) box(scene, 0.22, 0.06, GL + 14, sx, 0.24, G.z0 + (GL + 14) / 2, 0xf2c230, { sombra: false });   // faixas amarelas
-  for (let z = G.z0 + 2; z < 10; z += 4) box(scene, 0.2, 0.04, 1.6, 0, 0.27, z, 0xf8fafc, { sombra: false });
-  box(scene, 24, 0.2, 12, 0, 0, 17, 0xf6f8fb, { sombra: false });          // piso da administração
+  box(scene, G.corr * 2, 0.24, CL, 0, 0, G.z0 + CL / 2, 0xcbd3de, { sombra: false });
+  for (const sx of [-G.corr, G.corr]) box(scene, 0.22, 0.06, CL, sx, 0.24, G.z0 + CL / 2, 0xf2c230, { sombra: false });   // faixas amarelas
+  for (let z = G.z0 + 2; z < 21; z += 4) box(scene, 0.2, 0.04, 1.6, 0, 0.27, z, 0xf8fafc, { sombra: false });
+  box(scene, 20, 0.2, 12, -13, 0, 13, 0xf6f8fb, { sombra: false });         // piso PCP / P&D
+  box(scene, 20, 0.2, 12, 13, 0, 13, 0xe9edf3, { sombra: false });          // piso do almoxarifado
   // paredes: as que dão para a câmera (leste e frente) ficam baixas para o interior aparecer
   const alta = 3.4, baixa = 0.55, div = 1.5;
   parede(G.x0, G.z0, G.x0, G.z1, alta); parede(G.x0, G.z0, G.x1, G.z0, alta);                      // oeste e fundo
@@ -284,14 +298,16 @@ function montarCena() {
   parede(-13, -6, -13, G.z1, div, 0xe9eef5, 0.22);                                                    // Expedição | Qualidade
   for (const z of [-24, -12]) parede(G.corr, z, G.x1, z, div, 0xe9eef5, 0.22);                       // baias à direita
   for (const x of [9.67, 16.33]) parede(x, G.z0, x, -24, div, 0xe9eef5, 0.22);                       // Metal | PIG | Borracha
-  // administração
-  parede(-12, 11, -G.corr, 11, alta); parede(G.corr, 11, 12, 11, alta); parede(-12, 11, -12, 23, alta);
-  parede(12, 11, 12, 23, baixa); parede(-12, 23, 12, 23, baixa); parede(0, 11, 0, 23, div, 0xe9eef5, 0.22);
+  // PCP e P&D (canto esquerdo, abaixo de Qualidade/Expedição)
+  parede(-23, 7, -23, 19, alta); parede(-23, 7, -G.corr, 7, alta);
+  parede(-G.corr, 7, -G.corr, 19, baixa); parede(-23, 19, -G.corr, 19, baixa); parede(-13, 7, -13, 19, div, 0xe9eef5, 0.22);
+  // almoxarifado: aberto, só um muro baixo marcando o espaço
+  parede(G.corr, 7, G.x1, 7, baixa, 0xe9eef5, 0.22); parede(G.x1, 7, G.x1, 19, baixa, 0xe9eef5, 0.22); parede(G.corr, 19, G.x1, 19, baixa, 0xe9eef5, 0.22);
   // faixa azul (identidade) no topo das paredes altas
-  for (const [x1, z1, x2, z2] of [[G.x0, G.z0, G.x0, G.z1], [G.x0, G.z0, G.x1, G.z0], [-12, 11, -12, 23], [-12, 11, -G.corr, 11], [G.corr, 11, 12, 11]])
+  for (const [x1, z1, x2, z2] of [[G.x0, G.z0, G.x0, G.z1], [G.x0, G.z0, G.x1, G.z0], [-23, 7, -23, 19], [-23, 7, -G.corr, 7]])
     box(scene, Math.abs(x2 - x1) || 0.34, 0.25, Math.abs(z2 - z1) || 0.34, (x1 + x2) / 2, 0.2 + alta, (z1 + z2) / 2, 0x1f5fbf, { sombra: false });
   // paisagismo nas bordas
-  [[-34, -32], [-34, -18], [-34, 12], [-34, 24], [36, -32], [36, -14], [36, 4], [36, 20], [-18, 30], [-6, 30], [8, 30], [20, 30], [-14, -42], [0, -42], [14, -42]]
+  [[-34, -32], [-34, -18], [-34, 26], [36, -32], [36, -14], [36, 4], [36, 20], [-30, 33], [-16, 33], [-2, 33], [12, 33], [26, 33], [-14, -42], [0, -42], [14, -42]]
     .forEach(([x, z], i) => arvore(x, z, 0.9 + (i % 3) * 0.15));
 
   // áreas
@@ -316,10 +332,12 @@ function montarCena() {
     el.addEventListener("click", ev => { ev.stopPropagation(); cliqueArea(id, ev.pointerType === "touch" || ev.detail === 0 && celular); });
   });
 
-  // veículos: caminhão nas docas (oeste), caminhão na rua leste e duas empilhadeiras no corredor central
+  // veículos: um caminhão parado nas docas (oeste); dois passam pela rua da frente, em sentidos opostos; duas empilhadeiras no corredor
   const doca = caminhao(0x1f5fbf); doca.rotation.y = Math.PI / 2; doca.position.set(-27.2, 0.1, -2.6); scene.add(doca);
-  const t2 = caminhao(0xf26b21); t2.rotation.y = -Math.PI / 2; t2.position.set(30, 0.1, -40); scene.add(t2);
-  cena.moveis.push({ obj: t2, tipo: "percurso", eixo: "z", ini: -42, fim: 34, vel: 3.4 });
+  const t2 = caminhao(0xf26b21); t2.position.set(-52, 0.1, 23.4); scene.add(t2);
+  cena.moveis.push({ obj: t2, tipo: "percurso", eixo: "x", ini: -54, fim: 54, vel: 3.6 });
+  const t3 = caminhao(0x1f5fbf); t3.rotation.y = Math.PI; t3.position.set(20, 0.1, 26.6); scene.add(t3);
+  cena.moveis.push({ obj: t3, tipo: "percurso", eixo: "x", ini: 54, fim: -54, vel: 2.8 });
   const f1 = empilhadeira(); f1.position.set(-1.5, 0.1, -20); scene.add(f1);
   cena.moveis.push({ obj: f1, tipo: "vaiVem", eixo: "z", ini: -30, fim: -2, vel: 2.2, rot: true });
   const f2 = empilhadeira(); f2.position.set(1.5, 0.1, 0); scene.add(f2);
@@ -369,9 +387,9 @@ const tip = document.getElementById("p360Tip");
 function mostrarTip(id, x, y, fixo) {
   const a = ESTADO.dados[id]; const L = LAYOUT[id];
   const nome = a ? a.rotulo : (L ? L.curto : id), st = a ? a.status : "sem_dados";
-  tip.innerHTML = `<div class="p360-tip-h"><b>${esc(nome)}</b><span class="p360-badge" style="background:${CSS_STATUS[st]}">${ROT_STATUS[st]}</span></div>` +
-    (a && a.metricas && a.metricas.length ? `<ul class="p360-met">${metricasHtml(a)}</ul>` : `<div class="p360-tip-vazio">Sem dados disponíveis agora.</div>`) +
-    (fixo && a ? `<a class="btn btn-primary btn-sm w-100 mt-2" href="${esc(a.url)}">${esc(a.url_texto)} →</a><button type="button" class="btn btn-link btn-sm w-100" id="p360TipFechar">fechar</button>` : `<div class="p360-tip-f">Clique para abrir${a ? " · " + esc(a.url_texto) : ""}</div>`);
+  tip.innerHTML = `<div class="p360-tip-h"><b>${esc(nome)}</b><span class="p360-badge" style="background:${CSS_STATUS[st]}">${L && L.placeholder ? "A estruturar" : ROT_STATUS[st]}</span></div>` +
+    (a && a.metricas && a.metricas.length ? `<ul class="p360-met">${metricasHtml(a)}</ul>` : `<div class="p360-tip-vazio">${L && L.placeholder ? "Área ainda a estruturar no sistema. Aqui entrará o almoxarifado." : "Sem dados disponíveis agora."}</div>`) +
+    (fixo && a ? `<a class="btn btn-primary btn-sm w-100 mt-2" href="${esc(a.url)}">${esc(a.url_texto)} →</a><button type="button" class="btn btn-link btn-sm w-100" id="p360TipFechar">fechar</button>` : (a ? `<div class="p360-tip-f">Clique para abrir · ${esc(a.url_texto)}</div>` : ""));
   tip.classList.add("on"); tip.classList.toggle("fixo", !!fixo);
   if (!fixo) {
     const r = stage.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
@@ -430,7 +448,7 @@ function laco() {
   requestAnimationFrame(laco);
   const dt = Math.min(relogio.getDelta(), 0.1), t = relogio.elapsedTime;
   if (!reduzMovimento) cena.moveis.forEach(m => {
-    if (m.tipo === "percurso") { const p = m.obj.position; p[m.eixo] += m.vel * dt; if (p[m.eixo] > m.fim) p[m.eixo] = m.ini; }
+    if (m.tipo === "percurso") { const p = m.obj.position, sg = Math.sign(m.fim - m.ini); p[m.eixo] += sg * m.vel * dt; if ((p[m.eixo] - m.fim) * sg > 0) p[m.eixo] = m.ini; }
     else {
       const amp = (m.fim - m.ini) / 2, c = (m.fim + m.ini) / 2, s = Math.sin(t * m.vel * 0.25 + (m.fase || 0));
       m.obj.position[m.eixo] = c + amp * s;
