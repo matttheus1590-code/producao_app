@@ -98,11 +98,11 @@ def test_estacao_lista_todos_os_itens_com_cliente_e_datas(app):
         esp = next(a for a in d["areas"] if a["id"] == "espumagem")
         por_titulo = {b["titulo"]: b for b in esp["blocos"]}
         assert set(por_titulo) == {"Em produção", "Na fila"}
-        assert [c["t"] for c in por_titulo["Na fila"]["cols"]] == ["PV", "Cliente", "Produto", "Qtd", "Liberação PCP", "Entrega cliente"]
+        assert [c["t"] for c in por_titulo["Na fila"]["cols"]] == ["PV", "Cliente", "Produto", "Qtd", "Liberação PCP", "Entrega cliente", "Prazo / risco"]
         fila = por_titulo["Na fila"]["rows"]
         assert len(fila) >= 31
         primeira = fila[0]                                    # atrasado vem primeiro
-        assert primeira["a"] is True and primeira["c"][0] == "PV360A" and primeira["c"][1] == "CLIENTE X"
+        assert primeira["r"] == "atrasado" and primeira["c"][-1].startswith("🔴") and primeira["c"][0] == "PV360A" and primeira["c"][1] == "CLIENTE X"
         assert primeira["c"][3] == "12" and primeira["c"][5] == "20/01/27"
         assert any(r["c"][2] == "PIG 12 POL" and r["c"][3] == "5" for r in por_titulo["Em produção"]["rows"])
 
@@ -124,3 +124,42 @@ def test_expedicao_qualidade_pd_e_pcp_trazem_detalhes(app):
     for b in pcp["blocos"]:
         if b["titulo"].startswith(("Projeção do mês", "Backlog")):
             assert b["linhas"]          # resumo do mês e do backlog sempre aparecem
+
+
+def test_classe_prazo_cores_e_motivos():
+    from datetime import date
+    h = date(2026, 12, 2)
+    assert planta360.classe_prazo(date(2026, 11, 20), None, h)["r"] == "atrasado"
+    assert planta360.classe_prazo(None, date(2026, 11, 30), h)["r"] == "atrasado"           # entrega ao cliente vencida
+    assert planta360.classe_prazo(date(2026, 12, 4), None, h)["r"] == "risco"                # libera em 2 dias
+    assert planta360.classe_prazo(date(2027, 1, 10), date(2026, 12, 20), h)["k"] == ["lib_depois_entrega"]
+    assert planta360.classe_prazo(date(2027, 1, 10), date(2027, 2, 20), h)["r"] == "ok"
+    assert planta360.classe_prazo(None, date(2027, 2, 20), h)["r"] == "sem_data"
+    assert planta360.classe_prazo(date(2026, 1, 1), None, h, concluido=True)["r"] == "liberado"   # finalizado: verde bandeira
+
+
+def test_resumo_risco_humor_e_alertas():
+    from datetime import date
+    h = date(2026, 12, 2)
+    mk = lambda prev, ent=None, **kw: {**planta360.classe_prazo(prev, ent, h, **kw), "p": "PV1"}
+    ok = planta360.resumo_risco([mk(date(2027, 3, 1), date(2027, 4, 1))])
+    assert ok["humor"] == "😊" and ok["nivel"] == "ok" and ok["alertas"][0]["tipo"] == "ok"
+    atencao = planta360.resumo_risco([mk(date(2026, 12, 3))] + [mk(date(2027, 3, 1), date(2027, 4, 1))] * 3)
+    assert atencao["humor"] == "😐" and atencao["contagem"]["risco"] == 1
+    critico = planta360.resumo_risco([mk(date(2026, 11, 1)), mk(date(2027, 3, 1), date(2027, 4, 1))])
+    assert critico["nivel"] == "critico" and critico["humor"] == "😡" and critico["alertas"][0]["tipo"] == "pct"
+    assert any(a["tipo"] == "lib_vencida" for a in critico["alertas"])
+
+
+def test_todas_as_areas_trazem_mini_gestao_de_risco(app):
+    c = app.test_client(); entrar(c, "t_admin")
+    d = c.get("/planta-360/status.json?forcar=1").get_json()
+    for a in d["areas"]:
+        if a["status"] == "sem_dados":
+            continue
+        assert a["risco"] and a["risco"]["humor"] and a["risco"]["alertas"] is not None, a["id"]
+        assert set(a["risco"]["contagem"]) >= {"atrasado", "risco", "sem_data", "ok", "liberado"}
+    pcp = next(a for a in d["areas"] if a["id"] == "pcp")
+    assert "pedidos projetados" in pcp["risco"]["escopo"]
+    linhas_sem = [r for b in pcp["blocos"] if b["titulo"].startswith("Semana") for r in b["rows"]]
+    assert all(r["r"] in ("atrasado", "risco", "sem_data", "ok", "liberado") for r in linhas_sem)

@@ -26,70 +26,47 @@ function aplicarDados(d) {
   if (sd) { sd.style.display = c.sem_dados ? "" : "none"; document.getElementById("p360CntSemDados").textContent = c.sem_dados || 0; }
   document.getElementById("p360Atualizado").textContent = "Atualizado às " + (d.atualizado_em || "").split(" ").pop();
   renderLista();
-  const tp = document.getElementById("p360Tip"); if (tp) tp.dataset.chave = "";   // dados novos: remonta o pop-up
+  if (ESTADO.modal) abrirModal(ESTADO.modal);   // dados novos: atualiza a janela aberta
   if (cena.pronta) atualizarCena();
 }
 function esc(t) { return String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function metricasHtml(a) {
   return (a.metricas || []).map(m => `<li class="${m.alerta ? "alerta" : ""}"><span>${esc(m.rot)}</span><b>${esc(m.valor)}</b></li>`).join("");
 }
-/* blocos = detalhes por seção. Cada bloco pode ter `linhas` (rótulo/valor) e/ou uma tabela (`cols` + `rows`) com TODOS os itens da área.
-   No pop-up de passar o mouse, as tabelas se dividem em colunas e a janela se ajusta (zoom) para caber TODAS as linhas na tela. */
-const ROW_H = 21, BLOCO_H = 58, LIN_H = 22, GAP = 14, TIP_EXTRA = 96;
+/* ---- detalhes de uma área: mini gestão de risco + tabelas com TODOS os itens (cada linha colorida pelo risco) ---- */
 const larguraTabela = b => b.cols.reduce((t, c) => t + c.w, 0);
-function tabelaHtml(b, linhas) {
-  return `<table class="p360-t" style="width:${larguraTabela(b)}px"><colgroup>${b.cols.map(c => `<col style="width:${c.w}px">`).join("")}</colgroup>` +
+const EMO_CLASSE = { atrasado: "🔴", risco: "🟡", sem_data: "⚪", ok: "🟢", liberado: "✅" };
+function tabelaHtml(b) {
+  const rows = b.rows || [];
+  if (!rows.length) return `<div class="p360-vazio">Nenhum item agora</div>`;
+  return `<div class="p360-scrollx"><table class="p360-t" style="min-width:${larguraTabela(b)}px"><colgroup>${b.cols.map(c => `<col style="width:${c.w}px">`).join("")}</colgroup>` +
     `<thead><tr>${b.cols.map(c => `<th class="${c.n ? "n" : ""}">${esc(c.t)}</th>`).join("")}</tr></thead><tbody>` +
-    linhas.map(r => `<tr class="${r.a ? "alerta" : ""}">${r.c.map((v, i) => `<td class="${b.cols[i].n ? "n" : ""}" title="${esc(v)}">${esc(v)}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
+    rows.map(r => `<tr class="r-${r.r}">${r.c.map((v, i) => `<td class="${b.cols[i].n ? "n" : ""}" title="${esc(i === r.c.length - 1 ? r.m : v)}">${esc(v)}</td>`).join("")}</tr>`).join("") + `</tbody></table></div>`;
 }
-function blocoHtml(b, maxRows) {
-  const rows = b.rows || [], temTab = b.cols && b.cols.length;
-  let corpo = "";
-  if (temTab) {
-    if (!rows.length) corpo = `<div class="p360-vazio">Nenhum item agora</div>`;
-    else if (!maxRows) corpo = `<div class="p360-scrollx">${tabelaHtml(b, rows)}</div>`;
-    else { const partes = []; for (let i = 0; i < rows.length; i += maxRows) partes.push(rows.slice(i, i + maxRows)); corpo = `<div class="p360-chunks">${partes.map(pt => tabelaHtml(b, pt)).join("")}</div>`; }
-  }
+function blocoHtml(b) {
   const lin = (b.linhas || []).length ? `<ul class="p360-met">${b.linhas.map(l => `<li class="${l.alerta ? "alerta" : ""}"><span class="p360-rot" title="${esc(l.rot)}">${esc(l.rot)}</span><b>${esc(l.valor)}</b></li>`).join("")}</ul>` : "";
-  return `<div class="p360-bloco ${temTab ? "" : "p360-bloco-lin"}"><div class="p360-bloco-t">${esc(b.titulo)}</div>` +
-    (b.resumo ? `<div class="p360-bloco-r">${esc(b.resumo)}</div>` : "") + corpo + lin + `</div>`;
+  const tem = b.cols && b.cols.length;
+  return `<section class="p360-bloco ${tem ? "" : "p360-bloco-lin"}"><div class="p360-bloco-t">${esc(b.titulo)}</div>` +
+    (b.resumo ? `<div class="p360-bloco-r">${esc(b.resumo)}</div>` : "") + (tem ? tabelaHtml(b) : "") + lin + `</section>`;
+}
+function riscoHtml(a) {
+  const r = a.risco; if (!r) return "";
+  const c = r.contagem || {}, tot = Math.max(1, r.total);
+  const chip = (cls, emo, rot, n) => n ? `<span class="p360-rchip r-${cls}"><b>${emo} ${n}</b> ${rot}</span>` : "";
+  const seg = (cls, n) => n ? `<i class="r-${cls}" style="width:${(100 * n / tot).toFixed(2)}%" title="${n}"></i>` : "";
+  return `<section class="p360-risco nv-${r.nivel}"><div class="p360-risco-h"><span class="p360-humor" aria-hidden="true">${r.humor}</span>` +
+    `<div><div class="p360-risco-t">Mini gestão de risco de prazo · ${esc(r.titulo)}</div><div class="p360-risco-e">${esc(r.escopo || "")}${r.total ? "" : " — nada em aberto"}</div></div></div>` +
+    (r.total ? `<div class="p360-rchips">${chip("atrasado", "🔴", "atrasados", c.atrasado)}${chip("risco", "🟡", "em risco", c.risco)}${chip("sem_data", "⚪", "sem data", c.sem_data)}${chip("ok", "🟢", "no prazo", c.ok)}${chip("liberado", "✅", "liberados", c.liberado)}</div>` +
+      `<div class="p360-rbar">${seg("atrasado", c.atrasado)}${seg("risco", c.risco)}${seg("sem_data", c.sem_data)}${seg("ok", c.ok)}${seg("liberado", c.liberado)}</div>` : "") +
+    `<ul class="p360-alertas-r">${(r.alertas || []).map(al => `<li class="al-${al.nivel}"><span>${al.icone}</span><span>${esc(al.texto)}</span></li>`).join("")}</ul></section>`;
 }
 function alertasHtml(a) {
   const al = (a.metricas || []).filter(m => m.alerta);
   return al.length ? `<ul class="p360-met p360-alertas">${al.map(m => `<li class="alerta"><span>${esc(m.rot)}</span><b>${esc(m.valor)}</b></li>`).join("")}</ul>` : "";
 }
-/* empilhado (lista e toque): sem cortes, com rolagem lateral na tabela se precisar */
 function detalhesHtml(a) {
-  if (a.blocos && a.blocos.length) return a.blocos.map(b => blocoHtml(b, 0)).join("") + alertasHtml(a);
-  return `<ul class="p360-met">${metricasHtml(a)}</ul>`;
-}
-/* ajuste da janela do mouse: acha o maior zoom em que TODAS as linhas cabem no palco (dividindo em colunas e quebrando em linhas de blocos) */
-function planejar(blocos, W, H) {
-  const nMax = Math.max(1, ...blocos.map(b => (b.rows || []).length));
-  for (let z = 1; z >= 0.55; z -= 0.05) {
-    const aw = (W - 24) / z, ah = (H - TIP_EXTRA) / z;
-    for (let mr = Math.max(nMax, 6); mr >= 6; mr = mr > 40 ? mr - 4 : mr - 1) {
-      const med = blocos.map(b => {
-        const n = (b.rows || []).length, tab = b.cols && b.cols.length;
-        if (!tab) return { w: 290, h: BLOCO_H - 14 + (b.linhas || []).length * LIN_H };
-        const ch = Math.max(1, Math.ceil(n / mr));
-        return { w: ch * larguraTabela(b) + (ch - 1) * 10, h: BLOCO_H + Math.min(Math.max(n, 1), mr) * ROW_H + (b.linhas || []).length * LIN_H };
-      });
-      if (med.some(m => m.w > aw)) continue;
-      const linhas = []; let atual = [], wl = 0;
-      med.forEach((m, i) => { if (atual.length && wl + GAP + m.w > aw) { linhas.push(atual); atual = []; wl = 0; } wl += (atual.length ? GAP : 0) + m.w; atual.push(i); });
-      if (atual.length) linhas.push(atual);
-      const hTot = linhas.reduce((t, l) => t + Math.max(...l.map(i => med[i].h)), 0) + (linhas.length - 1) * GAP;
-      if (hTot <= ah) return { z, mr, linhas, w: Math.max(...linhas.map(l => l.reduce((t, i) => t + med[i].w, 0) + (l.length - 1) * GAP)) };
-    }
-  }
-  const mr = Math.max(6, Math.floor((H / 0.55 - TIP_EXTRA - BLOCO_H) / ROW_H));
-  return { z: 0.55, mr, linhas: blocos.map((_, i) => [i]), w: null };
-}
-function janelaMouse(a) {
-  const plano = planejar(a.blocos, stage.clientWidth - 16, stage.clientHeight - 16);
-  const html = plano.linhas.map(l => `<div class="p360-linha-blocos">${l.map(i => blocoHtml(a.blocos[i], plano.mr)).join("")}</div>`).join("");
-  return { html: html + alertasHtml(a), plano };
+  if (a.blocos && a.blocos.length) return riscoHtml(a) + `<div class="p360-blocos">${a.blocos.map(blocoHtml).join("")}</div>`;
+  return riscoHtml(a) + `<ul class="p360-met">${metricasHtml(a)}</ul>`;
 }
 function renderLista() {
   const box = document.getElementById("p360Lista");
@@ -324,7 +301,7 @@ function montarCena() {
   controls.enableDamping = true; controls.dampingFactor = 0.09; controls.screenSpacePanning = true;
   controls.minPolarAngle = THREE.MathUtils.degToRad(18); controls.maxPolarAngle = THREE.MathUtils.degToRad(74);
   controls.minZoom = 0.55; controls.maxZoom = 5; controls.zoomSpeed = 0.9; controls.rotateSpeed = 0.7;
-  controls.target.set(0, 0, TZ); controls.update();
+  if (cena.alvo0) controls.target.copy(cena.alvo0); controls.update();
   controls.addEventListener("change", () => { atualizarRotulos(); });
 
   scene.add(new THREE.HemisphereLight(0xffffff, 0xb7c4d6, 1.25));
@@ -388,9 +365,8 @@ function montarCena() {
     el.innerHTML = `<span class="p360-dot"></span><span>${esc(L.curto)}</span>`;
     stage.querySelector(".p360-labels").appendChild(el); cena.labels[id] = el;
     el.addEventListener("mouseenter", () => definirHover(id));
-    el.addEventListener("mousemove", ev => { if (!ESTADO.fixo) mostrarTip(id, ev.clientX, ev.clientY, false); });
-    el.addEventListener("mouseleave", () => { definirHover(null); if (!ESTADO.fixo) esconderTip(); });
-    el.addEventListener("click", ev => { ev.stopPropagation(); cliqueArea(id, ev.pointerType === "touch" || ev.detail === 0 && celular); });
+    el.addEventListener("mouseleave", () => definirHover(null));
+    el.addEventListener("click", ev => { ev.stopPropagation(); abrirModal(id); });
   });
 
   // veículos: um caminhão parado nas docas (oeste); dois passam pela rua da frente, em sentidos opostos; duas empilhadeiras no corredor
@@ -405,6 +381,7 @@ function montarCena() {
   cena.moveis.push({ obj: f2, tipo: "vaiVem", eixo: "z", ini: -14, fim: 9, vel: 1.6, rot: true, fase: 2 });
 
   window.addEventListener("resize", ajustar);
+  if (window.ResizeObserver) new ResizeObserver(() => ajustar()).observe(stage);   // o palco muda de altura quando a página termina de carregar
   ajustar();
   ligarInteracao();
   cena.pronta = true;
@@ -413,17 +390,30 @@ function montarCena() {
   laco();
 }
 
+const FIT = { hw: 40, hh: 36 };
 function resetarCamera(semControles) {
   // vista "de cima inclinada": o comprimento da planta corre na vertical da tela
   const el = THREE.MathUtils.degToRad(52), az = THREE.MathUtils.degToRad(10), dist = 150;
   camera.position.set(dist * Math.sin(az) * Math.cos(el), dist * Math.sin(el), TZ + dist * Math.cos(az) * Math.cos(el));
-  camera.zoom = 1; camera.lookAt(0, 0, TZ); camera.updateProjectionMatrix();
-  if (!semControles && controls) { controls.target.set(0, 0, TZ); controls.update(); atualizarRotulos(); }
+  camera.zoom = 1; camera.lookAt(0, 0, TZ); camera.updateMatrixWorld(); camera.updateProjectionMatrix();
+  // centraliza: mede a caixa da planta (galpão, administração, docas e rua da frente) na tela e desloca a câmera para o meio dela
+  let mnx = 1e9, mxx = -1e9, mny = 1e9, mxy = -1e9; const v = new THREE.Vector3();
+  for (const x of [-31, 25]) for (const y of [0, 4]) for (const z of [-38, 29]) {
+    v.set(x, y, z).applyMatrix4(camera.matrixWorldInverse); mnx = Math.min(mnx, v.x); mxx = Math.max(mxx, v.x); mny = Math.min(mny, v.y); mxy = Math.max(mxy, v.y);
+  }
+  const cx = (mnx + mxx) / 2, cy = (mny + mxy) / 2, dir = new THREE.Vector3(), dre = new THREE.Vector3(), dup = new THREE.Vector3();
+  camera.matrixWorld.extractBasis(dre, dup, dir);
+  const desl = dre.multiplyScalar(cx).add(dup.multiplyScalar(cy));
+  camera.position.add(desl);
+  const alvo = new THREE.Vector3(0, 0, TZ).add(desl); camera.lookAt(alvo); camera.updateMatrixWorld();
+  FIT.hw = (mxx - mnx) / 2; FIT.hh = (mxy - mny) / 2;
+  if (controls) { controls.target.copy(alvo); if (!semControles) controls.update(); } else cena.alvo0 = alvo;
+  if (!semControles) { ajustar(); atualizarRotulos(); }
 }
 function ajustar() {
   const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return;
   renderer.setSize(w, h);
-  const asp = w / h, meio = Math.max(33, 31 / asp);   // meia-altura visível; cabe a planta inteira em qualquer proporção de tela
+  const asp = w / h, meio = Math.max(FIT.hh, FIT.hw / asp) * 1.1;   // a planta inteira, centralizada, em qualquer proporção de tela
   camera.left = -meio * asp; camera.right = meio * asp; camera.top = meio; camera.bottom = -meio;
   camera.updateProjectionMatrix(); atualizarRotulos();
 }
@@ -442,35 +432,28 @@ function definirHover(id) {
   ESTADO.hover = id;
   Object.entries(cena.labels).forEach(([k, el]) => el.classList.toggle("hover", k === id));
   if (renderer) renderer.domElement.style.cursor = id ? "pointer" : "grab";
-  if (!id && !ESTADO.fixo) esconderTip();
 }
-const tip = document.getElementById("p360Tip");
-function mostrarTip(id, x, y, fixo) {
-  const a = ESTADO.dados[id]; const L = LAYOUT[id];
-  const nome = a ? a.rotulo : (L ? L.curto : id), st = a ? a.status : "sem_dados";
-  const comBlocos = !!(a && a.blocos && a.blocos.length), chave = id + (fixo ? "!" : "") + "|" + stage.clientWidth + "x" + stage.clientHeight;
-  if (tip.dataset.chave !== chave) {                // só remonta quando muda a área (mexer o mouse apenas reposiciona)
-    tip.dataset.chave = chave;
-    let miolo, plano = null;
-    if (!a || !(comBlocos || (a.metricas && a.metricas.length))) miolo = `<div class="p360-tip-vazio">${L && L.placeholder ? "Área ainda a estruturar no sistema. Aqui entrará o almoxarifado." : "Sem dados disponíveis agora."}</div>`;
-    else if (comBlocos && !fixo) { const j = janelaMouse(a); miolo = j.html; plano = j.plano; }
-    else miolo = detalhesHtml(a);
-    tip.innerHTML = `<div class="p360-tip-h"><b>${esc(nome)}</b><span class="p360-badge" style="background:${CSS_STATUS[st]}">${L && L.placeholder ? "A estruturar" : ROT_STATUS[st]}</span></div>` +
-      (fixo && a ? `<div class="p360-tip-acoes"><a class="btn btn-primary btn-sm" href="${esc(a.url)}">${esc(a.url_texto)} →</a><button type="button" class="btn btn-outline-secondary btn-sm" id="p360TipFechar">Fechar</button></div>` : "") +
-      `<div class="p360-tip-corpo">${miolo}</div>` +
-      (!fixo && a ? `<div class="p360-tip-f">Clique para abrir · ${esc(a.url_texto)}</div>` : "");
-    tip.classList.add("on"); tip.classList.toggle("fixo", !!fixo); tip.classList.toggle("largo", comBlocos);
-    tip.style.zoom = plano ? plano.z : ""; tip.style.width = plano && plano.w ? Math.ceil(plano.w + 26) + "px" : "";
-    const f = document.getElementById("p360TipFechar"); if (f) f.onclick = () => { ESTADO.fixo = null; esconderTip(); };
-  }
-  tip.classList.add("on");
-  if (!fixo) {
-    const r = stage.getBoundingClientRect(), t = tip.getBoundingClientRect(), w = t.width, h = t.height;
-    tip.style.left = Math.max(8, Math.min(r.width - w - 8, x - r.left + 16)) / (parseFloat(tip.style.zoom) || 1) + "px";
-    tip.style.top = Math.max(8, Math.min(r.height - h - 8, y - r.top + 16)) / (parseFloat(tip.style.zoom) || 1) + "px";
-  } else { tip.style.left = ""; tip.style.top = ""; }
+/* ---- janela centralizada (abre no clique, não ao passar o mouse) ---- */
+const modal = document.getElementById("p360Modal"), modalCaixa = document.getElementById("p360ModalCaixa");
+function abrirModal(id) {
+  const a = ESTADO.dados[id], L = LAYOUT[id], nome = a ? a.rotulo : (L ? L.curto : id), st = a ? a.status : "sem_dados";
+  const vazio = !a || !((a.blocos && a.blocos.length) || (a.metricas && a.metricas.length));
+  const corpo = vazio ? `<div class="p360-vazio-grande">${L && L.placeholder ? "🏗️ Área ainda a estruturar no sistema. Aqui entrará o Almoxarifado." : "Sem dados disponíveis agora para esta área."}</div>` : detalhesHtml(a);
+  document.getElementById("p360ModalTitulo").innerHTML = `<span class="p360-humor-t">${a && a.risco ? a.risco.humor : "🏭"}</span> ${esc(nome)} <span class="p360-badge" style="background:${CSS_STATUS[st]}">${L && L.placeholder ? "A estruturar" : ROT_STATUS[st]}</span>`;
+  const ir = document.getElementById("p360ModalAbrir");
+  if (a && a.url) { ir.href = a.url; ir.textContent = a.url_texto + " →"; ir.style.display = ""; } else ir.style.display = "none";
+  document.getElementById("p360ModalCorpo").innerHTML = corpo;
+  document.getElementById("p360ModalCorpo").scrollTop = 0;
+  modal.hidden = false; ESTADO.modal = id; document.documentElement.classList.add("p360-sem-rolagem");
+  modalCaixa.focus({ preventScroll: true });
 }
-function esconderTip() { tip.classList.remove("on", "fixo"); tip.dataset.chave = ""; }
+function fecharModal() { modal.hidden = true; ESTADO.modal = null; modalCaixa.classList.remove("expandida"); document.getElementById("p360ModalExpandir").textContent = "⤢ Expandir"; document.documentElement.classList.remove("p360-sem-rolagem"); }
+document.getElementById("p360ModalFechar").addEventListener("click", fecharModal);
+modal.addEventListener("click", ev => { if (ev.target === modal) fecharModal(); });
+document.addEventListener("keydown", ev => { if (ev.key === "Escape" && ESTADO.modal) fecharModal(); });
+document.getElementById("p360ModalExpandir").addEventListener("click", ev => {
+  const ex = modalCaixa.classList.toggle("expandida"); ev.currentTarget.textContent = ex ? "⤡ Reduzir" : "⤢ Expandir";
+});
 const _v = new THREE.Vector3();
 function atualizarRotulos() {
   if (!cena.pronta) return;
@@ -483,11 +466,6 @@ function atualizarRotulos() {
 }
 
 /* ------------------------------------------------------------------ interação */
-function cliqueArea(id, tocar) {
-  const a = ESTADO.dados[id];
-  if (tocar) { ESTADO.fixo = id; mostrarTip(id, 0, 0, true); return; }
-  if (a && a.url) window.location.href = a.url;
-}
 function pegarArea(ev) {
   const r = renderer.domElement.getBoundingClientRect();
   raycaster.setFromCamera(new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), camera);
@@ -501,16 +479,14 @@ function ligarInteracao() {
   cv.addEventListener("pointerdown", e => { ini = { x: e.clientX, y: e.clientY }; cv.style.cursor = "grabbing"; });
   cv.addEventListener("pointermove", e => {
     if (e.pointerType === "touch" || (e.buttons && e.buttons !== 0)) return;
-    const id = pegarArea(e); definirHover(id);
-    if (id) mostrarTip(id, e.clientX, e.clientY, false); else if (!ESTADO.fixo) esconderTip();
+    definirHover(pegarArea(e));        // só destaca o setor; a janela abre no clique
   });
-  cv.addEventListener("pointerleave", () => { if (!ESTADO.fixo) { definirHover(null); esconderTip(); } });
+  cv.addEventListener("pointerleave", () => definirHover(null));
   cv.addEventListener("pointerup", e => {
     cv.style.cursor = ESTADO.hover ? "pointer" : "grab";
     if (!ini) return; const moveu = Math.hypot(e.clientX - ini.x, e.clientY - ini.y) > 6; ini = null; if (moveu) return;
     const id = pegarArea(e);
-    if (!id) { ESTADO.fixo = null; esconderTip(); return; }
-    cliqueArea(id, e.pointerType === "touch");
+    if (id) abrirModal(id);
   });
 }
 
@@ -531,7 +507,7 @@ function laco() {
   const ponte = cena.areas.projeto_especial && cena.areas.projeto_especial.grupo.getObjectByName("ponte");
   if (ponte && !reduzMovimento) ponte.position.x = 1.5 + 6 * Math.sin(t * 0.25);
   Object.entries(cena.areas).forEach(([id, A]) => {
-    const st = corStatus(id), hov = ESTADO.hover === id || ESTADO.fixo === id;
+    const st = corStatus(id), hov = ESTADO.hover === id || ESTADO.modal === id;
     const pulso = st === "critico" && !reduzMovimento ? 0.12 * Math.sin(t * 4) : 0;
     A.pad.material.opacity = (hov ? 0.5 : 0.18) + pulso;
     const esc_ = hov ? 1.9 : 1; A.bordas.forEach(b => { b.scale.y = esc_; });

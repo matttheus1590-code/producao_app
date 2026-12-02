@@ -11856,62 +11856,117 @@ def _planta_data(d):
     return d.strftime("%d/%m/%y") if d else "—"
 
 
+_PLANTA_ORDEM_CLASSE = {"atrasado": 0, "risco": 1, "sem_data": 2, "ok": 3, "liberado": 4}
+_COL_RISCO = ("Prazo / risco", 250)
+
+
+def _planta_row(cells, meta):
+    """Uma linha de tabela do pop-up: células + a classificação de prazo (cor da linha e dados do mini painel de risco)."""
+    return {"c": [("—" if v in (None, "") else str(v)) for v in cells] + [f"{planta360.EMOJI_CLASSE[meta['r']]} {meta['m']}"],
+            "r": meta["r"], "m": meta["m"], "k": meta.get("k", []), "d": meta.get("d", 0), "p": meta.get("p", ""), "v": meta.get("v", 0)}
+
+
 def _planta_bloco(titulo, resumo, cols, rows, linhas=None):
-    """Bloco do pop-up da PLANTA 360°: `cols` = [(título, largura px, alinhar_direita)], `rows` = [(células, alerta)]
-    — a tela desenha TODAS as linhas (sem corte), em tabela, e se ajusta ao tamanho da janela."""
+    """Bloco do pop-up da PLANTA 360°: `cols` = [(título, largura px, alinhar_direita)], `rows` = [(células, meta de prazo)]
+    — a tela desenha TODAS as linhas (sem corte), em tabela, com a cor do risco."""
+    rows = sorted(rows, key=lambda r: (_PLANTA_ORDEM_CLASSE.get(r[1]["r"], 9), -(r[1].get("d") or 0) if r[1]["r"] in ("atrasado", "risco") else 0))
     return {"titulo": titulo, "resumo": resumo,
-            "cols": [{"t": c[0], "w": c[1], "n": bool(c[2]) if len(c) > 2 else False} for c in cols],
-            "rows": [{"c": [("—" if v in (None, "") else str(v)) for v in cel], "a": bool(al)} for cel, al in rows],
+            "cols": [{"t": c[0], "w": c[1], "n": bool(c[2]) if len(c) > 2 else False} for c in (list(cols) + ([_COL_RISCO] if cols else []))],
+            "rows": [_planta_row(cel, meta) for cel, meta in rows],
             "linhas": linhas or []}
+
+
+def _planta_area_risco(blocos, unidade, escopo, linhas_extra=None, rotulo_valor="em risco"):
+    """Mini gestão de risco da janela: junta as linhas de todas as tabelas do pop-up e resume (humor, contagens, alertas)."""
+    linhas = [r for b in blocos for r in b["rows"]]
+    r = planta360.resumo_risco(linhas, unidade, rotulo_valor=rotulo_valor)
+    r["escopo"] = escopo
+    return r
 
 
 def _planta_blocos_estacao(itens, hoje):
     """Pop-up das estações na PLANTA 360° (Bruno, 02/12/2026): TUDO o que está EM PRODUÇÃO e NA FILA — PV, cliente,
-    produto, quantidade, liberação prevista (PCP) e entrega ao cliente. Atrasados primeiro, depois a liberação mais próxima.
+    produto, quantidade, liberação prevista (PCP), entrega ao cliente e o risco de prazo de cada item.
     `itens` = (status_producao, quantidade, descricao, liberacao_prevista, pv, cliente, data_cliente)."""
     cols = [("PV", 62), ("Cliente", 170), ("Produto", 200), ("Qtd", 44, True), ("Liberação PCP", 116), ("Entrega cliente", 116)]
     blocos = []
     for titulo, filtro in (("Em produção", lambda st: st != "PENDENTE"), ("Na fila", lambda st: st == "PENDENTE")):
         sel = [i for i in itens if filtro(i[0])]
-        sel.sort(key=lambda i: (not (i[3] and i[3] < hoje), i[3] or date.max, str(i[4] or "")))
         pedidos = {i[4] for i in sel}
         un = sum(float(i[1] or 0) for i in sel)
-        rows = [([i[4], i[5], i[2], _planta_qtd(i[1]), _planta_data(i[3]), _planta_data(i[6])], bool(i[3] and i[3] < hoje)) for i in sel]
+        rows = [([i[4], i[5], i[2], _planta_qtd(i[1]), _planta_data(i[3]), _planta_data(i[6])],
+                 {**planta360.classe_prazo(i[3], i[6], hoje), "p": f"PV {i[4] or '—'}"}) for i in sel]
         blocos.append(_planta_bloco(titulo, f"{len(sel)} {'item' if len(sel) == 1 else 'itens'} · {len(pedidos)} "
                                     f"{'pedido' if len(pedidos) == 1 else 'pedidos'} · {_planta_qtd(un)} un", cols, rows))
     return blocos
 
 
 def _planta_blocos_expedicao(kp):
-    """Todos os pedidos parados na Expedição (mesma base do Kanban de Expedição), mais antigos primeiro."""
-    cards = sorted((c for col in kp["colunas"] for c in col["cards"]), key=lambda c: (-c["dias"], -c["valor"]))
+    """Todos os pedidos parados na Expedição (mesma base do Kanban de Expedição). Risco = semáforo de dias parado do Kanban."""
+    cards = [c for col in kp["colunas"] for c in col["cards"]]
     cols = [("PV", 62), ("Cliente", 170), ("Liberado em", 84), ("Dias parado", 96, True), ("Frete", 50), ("Nota fiscal", 96), ("Coleta prevista", 120)]
-    rows = [([c["pedido_venda"], c["cliente"], _planta_data(c["liberacao"]), c["dias"], c["frete_tipo"],
-              c["numero_nf"] or ("emitida" if c["tem_nf"] else "sem NF"), _planta_data(c["prevista_coleta"])], c["sem"] == "vermelho") for c in cards]
+    rows = []
+    for c in cards:
+        r = {"vermelho": "atrasado", "amarelo": "risco"}.get(c["sem"], "ok")
+        ks = {"atrasado": ["parado_critico"], "risco": ["parado_atencao"]}.get(r, [])
+        if r != "ok" and not c["tem_nf"]:
+            ks = ks + ["sem_nf"]
+        m = {"atrasado": f"Parado há {c['dias']} d", "risco": f"Parado há {c['dias']} d", "ok": "Recém-liberado"}[r] + (" · sem NF" if not c["tem_nf"] else "")
+        rows.append(([c["pedido_venda"], c["cliente"], _planta_data(c["liberacao"]), c["dias"], c["frete_tipo"],
+                      c["numero_nf"] or ("emitida" if c["tem_nf"] else "sem NF"), _planta_data(c["prevista_coleta"])],
+                     {"r": r, "m": m, "k": ks, "d": c["dias"], "p": f"PV {c['pedido_venda']}", "v": c["valor"]}))
     return [_planta_bloco("Parados na expedição", f"{len(cards)} {'pedido' if len(cards) == 1 else 'pedidos'}", cols, rows)]
 
 
 def _planta_blocos_qualidade(rncs, hoje):
-    """Todas as RNCs abertas (vencidas primeiro)."""
-    rncs = sorted(rncs, key=lambda r: (not (r.prazo_acao_corretiva and r.prazo_acao_corretiva < hoje), r.prazo_acao_corretiva or date.max))
-    cols = [("RNC", 64), ("Cliente / projeto", 160), ("Produto", 170), ("Aberta em", 74), ("Prazo ação corretiva", 140), ("Status", 120)]
-    rows = [([r.numero_rnc, r.cliente_projeto, r.produto_equipamento, _planta_data(r.data_emissao), _planta_data(r.prazo_acao_corretiva),
-              r.status_geral or "Aberto"], bool(r.prazo_acao_corretiva and r.prazo_acao_corretiva < hoje)) for r in rncs]
+    """Todas as RNCs abertas. Risco = prazo da ação corretiva."""
+    cols = [("RNC", 64), ("Cliente / projeto", 170), ("Produto", 170), ("Aberta em", 80), ("Prazo ação corretiva", 140), ("Status", 120)]
+    rows = []
+    for r in rncs:
+        pz = r.prazo_acao_corretiva
+        if not pz:
+            meta = {"r": "sem_data", "m": "Sem prazo de ação corretiva", "k": ["rnc_sem_prazo"], "d": 0}
+        elif pz < hoje:
+            d = (hoje - pz).days
+            meta = {"r": "atrasado", "m": f"Ação corretiva vencida há {d} d", "k": ["rnc_vencida"], "d": d}
+        elif (pz - hoje).days <= planta360.DIAS_RISCO_RNC:
+            d = (pz - hoje).days
+            meta = {"r": "risco", "m": "Prazo vence hoje" if d == 0 else f"Prazo vence em {d} d", "k": ["rnc_proxima"], "d": d}
+        else:
+            meta = {"r": "ok", "m": "No prazo", "k": [], "d": 0}
+        rows.append(([r.numero_rnc, r.cliente_projeto, r.produto_equipamento, _planta_data(r.data_emissao), _planta_data(pz), r.status_geral or "Aberto"],
+                     {**meta, "p": f"RNC {r.numero_rnc or r.id}"}))
     return [_planta_bloco("RNCs abertas", f"{len(rncs)} {'RNC' if len(rncs) == 1 else 'RNCs'}", cols, rows)]
 
 
 def _planta_blocos_pd(projetos):
-    """Todos os projetos de P&D ativos (atrasados primeiro)."""
-    projetos = sorted(projetos, key=lambda p: (not p.atrasado, p.data_prevista_conclusao or date.max))
-    cols = [("Projeto", 190), ("Cliente", 130), ("Etapa", 100), ("%", 36, True), ("Início", 70), ("Previsão", 70)]
-    rows = [([p.nome, p.cliente, p.etapa_atual, p.percentual_conclusao or 0, _planta_data(p.data_inicio), _planta_data(p.data_prevista_conclusao)],
-             bool(p.atrasado)) for p in projetos]
+    """Todos os projetos de P&D ativos. Risco = previsão de conclusão x andamento."""
+    cols = [("Projeto", 200), ("Cliente", 130), ("Etapa", 100), ("%", 40, True), ("Início", 76), ("Previsão", 76)]
+    rows = []
+    for p in projetos:
+        dr = p.dias_restantes
+        if p.atrasado:
+            meta = {"r": "atrasado", "m": f"Atrasado há {abs(dr)} d", "k": ["pd_atrasado"], "d": abs(dr)}
+        elif p.data_prevista_conclusao is None:
+            meta = {"r": "sem_data", "m": "Sem previsão de conclusão", "k": ["pd_sem_data"], "d": 0}
+        elif dr is not None and dr <= planta360.DIAS_RISCO_PD and (p.percentual_conclusao or 0) < 70:
+            meta = {"r": "risco", "m": f"Previsão em {dr} d com {p.percentual_conclusao or 0}% pronto", "k": ["pd_proximo"], "d": dr}
+        else:
+            meta = {"r": "ok", "m": "No prazo", "k": [], "d": 0}
+        rows.append(([p.nome, p.cliente, p.etapa_atual, p.percentual_conclusao or 0, _planta_data(p.data_inicio), _planta_data(p.data_prevista_conclusao)],
+                     {**meta, "p": (p.nome or "")[:28]}))
     return [_planta_bloco("Projetos ativos", f"{len(projetos)} {'projeto' if len(projetos) == 1 else 'projetos'}", cols, rows)]
 
 
+def _planta_meta_pedido_pcp(p, hoje):
+    return {**planta360.classe_prazo(p["data_prevista_pcp"], p["data_solicitada_cliente"], hoje, concluido=bool(p["finalizado"])),
+            "p": f"PV {p['pedido_venda']}", "v": p["valor"]}
+
+
 def _planta_blocos_pcp(hoje):
-    """Pop-up do PCP na PLANTA 360° (Bruno, 02/12/2026): pedidos projetados da semana atual e da próxima (com cliente e
-    datas), a projeção do mês e o backlog do próximo mês — mesma base da Listagem Geral (`_pedidos_pcp_por_semana` / `_resumo_mes_pcp`)."""
+    """Pop-up do PCP na PLANTA 360° (Bruno, 02/12/2026): pedidos projetados da semana atual e da próxima (com cliente, datas e
+    risco), a projeção do mês e o backlog do próximo mês — mesma base da Listagem Geral (`_pedidos_pcp_por_semana` / `_resumo_mes_pcp`).
+    Devolve (blocos, risco): o mini painel de risco cobre TODOS os pedidos projetados do mês."""
     rotulos = sorted(gerar_semanas_pcp(meses_atras=0, meses_frente=1, hoje=hoje), key=lambda r: _chave_semana_pcp(r) or (9999, 99, 0))
     idx = next((i for i, r in enumerate(rotulos) if (_fim_semana_pcp(r) or date.max) >= hoje), None)
     escolhidas = []
@@ -11920,14 +11975,13 @@ def _planta_blocos_pcp(hoje):
         if idx + 1 < len(rotulos):
             escolhidas.append(("Próxima semana", rotulos[idx + 1]))
     por = _pedidos_pcp_por_semana([r for _, r in escolhidas])
-    cols = [("PV", 62), ("Cliente", 160), ("Faturamento projetado", 152, True), ("Entrega cliente", 116), ("Liberação PCP", 116), ("Situação", 72)]
+    cols = [("PV", 62), ("Cliente", 170), ("Faturamento projetado", 152, True), ("Entrega cliente", 116), ("Liberação PCP", 116)]
     blocos = []
     for titulo, rot in escolhidas:
         peds = sorted(por.get(rot, {}).values(), key=lambda p: (p["data_solicitada_cliente"] is None, p["data_solicitada_cliente"] or date.max))
         concl = sum(1 for p in peds if p["finalizado"])
         rows = [([p["pedido_venda"], p["cliente"], _moeda_brl_py(p["valor"]), _planta_data(p["data_solicitada_cliente"]),
-                  _planta_data(p["data_prevista_pcp"]), "Liberado" if p["finalizado"] else "A liberar"],
-                 bool(not p["finalizado"] and p["data_prevista_pcp"] and p["data_prevista_pcp"] < hoje)) for p in peds]
+                  _planta_data(p["data_prevista_pcp"])], _planta_meta_pedido_pcp(p, hoje)) for p in peds]
         blocos.append(_planta_bloco(f"{titulo} · {rot.replace('SEMANA ', 'S').replace(' / ', '/')}",
                                     f"{len(peds)} pedidos · {_moeda_brl_py(sum(p['valor'] for p in peds))} projetados · {concl} já liberados",
                                     cols, rows))
@@ -11942,7 +11996,33 @@ def _planta_blocos_pcp(hoje):
                                 [{"rot": "Pedidos a liberar", "valor": f"{prox['pedidos_em_aberto']} de {prox['pedidos_total']}"},
                                  {"rot": "Faturamento projetado", "valor": _moeda_brl_py(prox["valor_total"])},
                                  {"rot": "Backlog a liberar", "valor": _moeda_brl_py(prox["valor_em_aberto"])}]))
-    return blocos
+    # mini gestão de risco: todos os pedidos projetados do mês
+    linhas = [_planta_meta_pedido_pcp(p, hoje) for p in mes["lista_finalizados"] + mes["lista_em_aberto"]]
+    risco = planta360.resumo_risco(linhas, ("pedido", "pedidos"), rotulo_valor="em pedidos atrasados ou em risco (faturamento projetado)")
+    risco["escopo"] = f"{len(linhas)} pedidos projetados de {mes['mes_label']}"
+    if prox["pedidos_em_aberto"]:
+        risco["alertas"].append({"nivel": "info", "icone": "📦", "tipo": "backlog", "n": prox["pedidos_em_aberto"],
+                                 "texto": f"Backlog de {prox['mes_label']}: {prox['pedidos_em_aberto']} pedidos a liberar ({_moeda_brl_py(prox['valor_em_aberto'])})"})
+    return blocos, risco
+
+
+def _planta_extra(fn, unidade, escopo, *args):
+    """Detalhes (tabelas) + mini gestão de risco de uma área; falhar aqui nunca derruba o status da área."""
+    try:
+        blocos = fn(*args)
+        return {"blocos": blocos, "risco": _planta_area_risco(blocos, unidade, escopo)}
+    except Exception:
+        current_app.logger.exception("Planta 360: falha nos detalhes (%s)", getattr(fn, "__name__", "?"))
+        return {"blocos": [], "risco": None}
+
+
+def _planta_extra_pcp(hoje):
+    try:
+        blocos, risco = _planta_blocos_pcp(hoje)
+        return {"blocos": blocos, "risco": risco}
+    except Exception:
+        current_app.logger.exception("Planta 360: falha nos detalhes do PCP")
+        return {"blocos": [], "risco": None}
 
 
 def _planta_seguro(fn, *args):
@@ -12013,7 +12093,7 @@ def _planta360_dados(forcar=False):
         _area(a, d["fila"] + d["producao"], atr,
               [{"rot": "Na fila", "valor": d["fila"]}, {"rot": "Em produção", "valor": d["producao"]},
                {"rot": "Atrasados", "valor": atr, "alerta": atr > 0}], link, "Abrir Kanban da estação",
-              extra={"blocos": _planta_seguro(_planta_blocos_estacao, itens_est.get(a["estacao"], []), hoje)})
+              extra=_planta_extra(_planta_blocos_estacao, ("item", "itens"), "itens em aberto da estação", itens_est.get(a["estacao"], []), hoje))
 
     por_id = {a["id"]: a for a in planta360.AREAS}
 
@@ -12027,7 +12107,7 @@ def _planta360_dados(forcar=False):
         _area(por_id["pcp"], abertos, atr,
               [{"rot": "Itens em aberto", "valor": abertos}, {"rot": "Liberação vencida", "valor": atr, "alerta": atr > 0},
                {"rot": "Sem data prevista", "valor": sem_prev}], url_for("programacao_semana"), "Abrir Programação",
-              extra={"blocos": _planta_seguro(_planta_blocos_pcp, hoje)})
+              extra=_planta_extra_pcp(hoje))
     except Exception:
         current_app.logger.exception("Planta 360: falha no PCP")
         _sem_dados(por_id["pcp"], url_for("programacao_semana"))
@@ -12041,7 +12121,7 @@ def _planta360_dados(forcar=False):
         _area(por_id["expedicao"], total, vermelhos + amarelos,
               [{"rot": "Parados na expedição", "valor": total}, {"rot": "Críticos (5 d ou +)", "valor": vermelhos, "alerta": vermelhos > 0},
                {"rot": "Sem NF (faturar)", "valor": kp["kpis"][5]["valor"]}],
-              url_for("gestao_operacao_kanban_expedicao"), "Abrir Kanban de Expedição", extra={"blocos": _planta_seguro(_planta_blocos_expedicao, kp)})
+              url_for("gestao_operacao_kanban_expedicao"), "Abrir Kanban de Expedição", extra=_planta_extra(_planta_blocos_expedicao, ("pedido", "pedidos"), "pedidos parados na expedição", kp))
     except Exception:
         current_app.logger.exception("Planta 360: falha na expedição")
         _sem_dados(por_id["expedicao"], url_for("gestao_operacao_kanban_expedicao"))
@@ -12053,7 +12133,7 @@ def _planta360_dados(forcar=False):
         venc = abertas.filter(RncQualidade.prazo_acao_corretiva.isnot(None), RncQualidade.prazo_acao_corretiva < hoje).count()
         _area(por_id["qualidade"], n_ab, venc,
               [{"rot": "RNCs abertas", "valor": n_ab}, {"rot": "Ação corretiva vencida", "valor": venc, "alerta": venc > 0}],
-              url_for("qualidade_dashboard"), "Abrir Qualidade", extra={"blocos": _planta_seguro(_planta_blocos_qualidade, abertas.all(), hoje)})
+              url_for("qualidade_dashboard"), "Abrir Qualidade", extra=_planta_extra(_planta_blocos_qualidade, ("RNC", "RNCs"), "RNCs abertas", abertas.all(), hoje))
     except Exception:
         current_app.logger.exception("Planta 360: falha na qualidade")
         _sem_dados(por_id["qualidade"], url_for("qualidade_dashboard"))
@@ -12064,7 +12144,7 @@ def _planta360_dados(forcar=False):
         _area(por_id["pd"], pd_["ativos"], pd_["atrasados"],
               [{"rot": "Projetos ativos", "valor": pd_["ativos"]}, {"rot": "Atrasados", "valor": pd_["atrasados"], "alerta": pd_["atrasados"] > 0},
                {"rot": "Concluídos", "valor": pd_["concluidos"]}], url_for("pd_dashboard"), "Abrir P&D",
-              extra={"blocos": _planta_seguro(_planta_blocos_pd, [x for x in ProjetoPD.query.all() if not x.concluido])})
+              extra=_planta_extra(_planta_blocos_pd, ("projeto", "projetos"), "projetos de P&D ativos", [x for x in ProjetoPD.query.all() if not x.concluido]))
     except Exception:
         current_app.logger.exception("Planta 360: falha no P&D")
         _sem_dados(por_id["pd"], url_for("pd_dashboard"))
