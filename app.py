@@ -11885,37 +11885,92 @@ def _planta_area_risco(blocos, unidade, escopo, linhas_extra=None, rotulo_valor=
 
 
 def _planta_blocos_estacao(itens, hoje):
-    """Pop-up das estações na PLANTA 360° (Bruno, 02/12/2026): TUDO o que está EM PRODUÇÃO e NA FILA — PV, cliente,
-    produto, quantidade, liberação prevista (PCP), entrega ao cliente e o risco de prazo de cada item.
+    """Pop-up das estações na PLANTA 360° (Bruno, 02/12/2026): TUDO o que está EM PRODUÇÃO e NA FILA, AGRUPADO POR PEDIDO —
+    cada pedido vira uma faixa (PV, cliente, nº de itens, unidades, entrega ao cliente, pior risco) e embaixo os produtos dele,
+    com quantidade, liberação prevista (PCP) e o risco de prazo de cada item.
     `itens` = (status_producao, quantidade, descricao, liberacao_prevista, pv, cliente, data_cliente)."""
-    cols = [("PV", 62), ("Cliente", 170), ("Produto", 200), ("Qtd", 44, True), ("Liberação PCP", 116), ("Entrega cliente", 116)]
+    cols = [("Produto", 280), ("Qtd", 56, True), ("Liberação PCP", 116), ("Entrega cliente", 116)]
     blocos = []
     for titulo, filtro in (("Em produção", lambda st: st != "PENDENTE"), ("Na fila", lambda st: st == "PENDENTE")):
         sel = [i for i in itens if filtro(i[0])]
-        pedidos = {i[4] for i in sel}
+        por_pv = {}
+        for i in sel:
+            por_pv.setdefault(i[4] or "—", []).append(i)
+        grupos_tmp = []
+        for pv, its in por_pv.items():
+            linhas = [([i[2], _planta_qtd(i[1]), _planta_data(i[3]), _planta_data(i[6])], {**planta360.classe_prazo(i[3], i[6], hoje), "p": f"PV {pv}"}) for i in its]
+            linhas.sort(key=lambda l: (_PLANTA_ORDEM_CLASSE.get(l[1]["r"], 9), -(l[1].get("d") or 0)))
+            pior = linhas[0][1]
+            ent = min((i[6] for i in its if i[6]), default=None)
+            grupos_tmp.append((pv, its, linhas, pior, ent))
+        grupos_tmp.sort(key=lambda g: (_PLANTA_ORDEM_CLASSE.get(g[3]["r"], 9), -(g[3].get("d") or 0), g[4] or date.max, str(g[0])))
+        rows, grupos = [], []
+        for pv, its, linhas, pior, ent in grupos_tmp:
+            grupos.append({"pv": pv, "cliente": its[0][5] or "—", "entrega": _planta_data(ent), "n": len(its),
+                           "un": _planta_qtd(sum(float(i[1] or 0) for i in its)), "r": pior["r"], "m": pior["m"],
+                           "emoji": planta360.EMOJI_CLASSE[pior["r"]], "ini": len(rows)})
+            rows += [_planta_row(cel, meta) for cel, meta in linhas]
         un = sum(float(i[1] or 0) for i in sel)
-        rows = [([i[4], i[5], i[2], _planta_qtd(i[1]), _planta_data(i[3]), _planta_data(i[6])],
-                 {**planta360.classe_prazo(i[3], i[6], hoje), "p": f"PV {i[4] or '—'}"}) for i in sel]
-        blocos.append(_planta_bloco(titulo, f"{len(sel)} {'item' if len(sel) == 1 else 'itens'} · {len(pedidos)} "
-                                    f"{'pedido' if len(pedidos) == 1 else 'pedidos'} · {_planta_qtd(un)} un", cols, rows))
+        blocos.append({"titulo": titulo, "resumo": f"{len(sel)} {'item' if len(sel) == 1 else 'itens'} · {len(por_pv)} "
+                       f"{'pedido' if len(por_pv) == 1 else 'pedidos'} · {_planta_qtd(un)} un",
+                       "cols": [{"t": c[0], "w": c[1], "n": bool(c[2]) if len(c) > 2 else False} for c in cols + [_COL_RISCO]],
+                       "rows": rows, "grupos": grupos, "linhas": []})
     return blocos
 
 
+_PLANTA_DIAS_SEMANA = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+
+
+def _planta_saidas_7d():
+    """O que saiu da Expedição nos últimos 7 dias (hoje, ontem, anteontem...). Mesma regra do aviso do Painel
+    (`_expedidos_recentes_painel`: a data vem da Logística e só conta expedição com NF ou baixa manual), só que com janela de 7 dias."""
+    exp = _expedidos_recentes_painel(janela_dias=7)
+    hoje = exp["data_hoje"]
+    dias, total_n, total_v = [], 0, 0.0
+    for i in range(7):
+        d = hoje - timedelta(days=i)
+        lista = sorted(exp["por_dia"].get(d, []), key=lambda x: (x.get("cliente") or "", str(x.get("pedido_venda"))))
+        rot = {0: "Hoje", 1: "Ontem", 2: "Anteontem"}.get(i, _PLANTA_DIAS_SEMANA[d.weekday()])
+        valor = sum(x.get("valor") or 0 for x in lista)
+        total_n += len(lista); total_v += valor
+        dias.append({"rotulo": rot, "data": d.strftime("%d/%m"), "n": len(lista), "valor": _moeda_brl_py(valor),
+                     "pedidos": [{"pv": x.get("pedido_venda"), "cliente": x.get("cliente") or "—", "valor": _moeda_brl_py(x.get("valor")),
+                                  "nf": x.get("numero_nf") or "", "frete": x.get("frete_tipo") or "", "transp": x.get("transportadora") or ""} for x in lista]})
+    return {"tipo": "saidas", "titulo": "Saíram nos últimos 7 dias", "resumo": f"{total_n} {'pedido' if total_n == 1 else 'pedidos'} · {_moeda_brl_py(total_v)}",
+            "dias": dias, "cols": [], "rows": [], "linhas": []}
+
+
 def _planta_blocos_expedicao(kp):
-    """Todos os pedidos parados na Expedição (mesma base do Kanban de Expedição). Risco = semáforo de dias parado do Kanban."""
-    cards = [c for col in kp["colunas"] for c in col["cards"]]
-    cols = [("PV", 62), ("Cliente", 170), ("Liberado em", 84), ("Dias parado", 96, True), ("Frete", 50), ("Nota fiscal", 96), ("Coleta prevista", 120)]
+    """Expedição na PLANTA 360° (Bruno, 02/12/2026): KANBAN visual do que está parado por tempo (até 1 dia · 2 a 4 · 5 a 9 · 10 ou +)
+    e o quadro do que foi embora nos últimos 7 dias. Mesma base do Kanban de Expedição."""
+    cards = sorted((c for col in kp["colunas"] for c in col["cards"]), key=lambda c: (-c["dias"], -c["valor"]))
+    faixas = [("Até 1 dia", "🟢", "ok", lambda d: d <= 1), ("2 a 4 dias", "🟡", "risco", lambda d: 2 <= d <= 4),
+              ("5 a 9 dias", "🔴", "atrasado", lambda d: 5 <= d < 10), ("10 dias ou mais", "🔥", "critico", lambda d: d >= 10)]
+    colunas = []
+    for tit, emo, cls, fn in faixas:
+        sel = [c for c in cards if fn(c["dias"])]
+        colunas.append({"titulo": tit, "emoji": emo, "cls": cls, "total": len(sel), "valor": _moeda_brl_py(sum(c["valor"] for c in sel)),
+                        "cards": [{"pv": c["pedido_venda"], "cliente": c["cliente"] or "—", "dias": c["dias"], "frete": c["frete_tipo"],
+                                   "nf": c["numero_nf"] or ("emitida" if c["tem_nf"] else ""), "sem_nf": not c["tem_nf"],
+                                   "valor": _moeda_brl_py(c["valor"]), "transp": c["transportadora"] or "",
+                                   "coleta": _planta_data(c["prevista_coleta"]) if c["prevista_coleta"] else ""} for c in sel]})
     rows = []
     for c in cards:
         r = {"vermelho": "atrasado", "amarelo": "risco"}.get(c["sem"], "ok")
         ks = {"atrasado": ["parado_critico"], "risco": ["parado_atencao"]}.get(r, [])
         if r != "ok" and not c["tem_nf"]:
             ks = ks + ["sem_nf"]
-        m = {"atrasado": f"Parado há {c['dias']} d", "risco": f"Parado há {c['dias']} d", "ok": "Recém-liberado"}[r] + (" · sem NF" if not c["tem_nf"] else "")
-        rows.append(([c["pedido_venda"], c["cliente"], _planta_data(c["liberacao"]), c["dias"], c["frete_tipo"],
-                      c["numero_nf"] or ("emitida" if c["tem_nf"] else "sem NF"), _planta_data(c["prevista_coleta"])],
-                     {"r": r, "m": m, "k": ks, "d": c["dias"], "p": f"PV {c['pedido_venda']}", "v": c["valor"]}))
-    return [_planta_bloco("Parados na expedição", f"{len(cards)} {'pedido' if len(cards) == 1 else 'pedidos'}", cols, rows)]
+        m = f"Parado há {c['dias']} d" if r != "ok" else "Recém-liberado"
+        rows.append(_planta_row([], {"r": r, "m": m + (" · sem NF" if not c["tem_nf"] else ""), "k": ks, "d": c["dias"], "p": f"PV {c['pedido_venda']}", "v": c["valor"]}))
+    kanban = {"tipo": "kanban", "titulo": "Parados na expedição, por tempo parado",
+              "resumo": f"{len(cards)} {'pedido' if len(cards) == 1 else 'pedidos'} · {_moeda_brl_py(sum(c['valor'] for c in cards))}",
+              "colunas": colunas, "cols": [], "rows": rows, "linhas": []}
+    blocos = [kanban]
+    try:
+        blocos.append(_planta_saidas_7d())
+    except Exception:
+        current_app.logger.exception("Planta 360: falha nas saídas dos últimos 7 dias")
+    return blocos
 
 
 def _planta_blocos_qualidade(rncs, hoje):
@@ -11963,40 +12018,44 @@ def _planta_meta_pedido_pcp(p, hoje):
             "p": f"PV {p['pedido_venda']}", "v": p["valor"]}
 
 
+def _planta_uf_regiao(p):
+    if _pedido_e_exportacao(p.get("frete"), p.get("pais")):
+        return f"Exportação · {p.get('pais') or '—'}"
+    uf = (p.get("estado") or "").strip().upper()
+    return f"{uf} · {REGIAO_POR_UF.get(uf) or '—'}" if uf else "—"
+
+
 def _planta_blocos_pcp(hoje):
-    """Pop-up do PCP na PLANTA 360° (Bruno, 02/12/2026): pedidos projetados da semana atual e da próxima (com cliente, datas e
-    risco), a projeção do mês e o backlog do próximo mês — mesma base da Listagem Geral (`_pedidos_pcp_por_semana` / `_resumo_mes_pcp`).
-    Devolve (blocos, risco): o mini painel de risco cobre TODOS os pedidos projetados do mês."""
-    rotulos = sorted(gerar_semanas_pcp(meses_atras=0, meses_frente=1, hoje=hoje), key=lambda r: _chave_semana_pcp(r) or (9999, 99, 0))
-    idx = next((i for i, r in enumerate(rotulos) if (_fim_semana_pcp(r) or date.max) >= hoje), None)
-    escolhidas = []
-    if idx is not None:
-        escolhidas.append(("Semana atual", rotulos[idx]))
-        if idx + 1 < len(rotulos):
-            escolhidas.append(("Próxima semana", rotulos[idx + 1]))
-    por = _pedidos_pcp_por_semana([r for _, r in escolhidas])
-    cols = [("PV", 62), ("Cliente", 170), ("Faturamento projetado", 152, True), ("Entrega cliente", 116), ("Liberação PCP", 116)]
-    blocos = []
-    for titulo, rot in escolhidas:
-        peds = sorted(por.get(rot, {}).values(), key=lambda p: (p["data_solicitada_cliente"] is None, p["data_solicitada_cliente"] or date.max))
-        concl = sum(1 for p in peds if p["finalizado"])
-        rows = [([p["pedido_venda"], p["cliente"], _moeda_brl_py(p["valor"]), _planta_data(p["data_solicitada_cliente"]),
-                  _planta_data(p["data_prevista_pcp"])], _planta_meta_pedido_pcp(p, hoje)) for p in peds]
-        blocos.append(_planta_bloco(f"{titulo} · {rot.replace('SEMANA ', 'S').replace(' / ', '/')}",
-                                    f"{len(peds)} pedidos · {_moeda_brl_py(sum(p['valor'] for p in peds))} projetados · {concl} já liberados",
-                                    cols, rows))
+    """Pop-up do PCP na PLANTA 360° (Bruno, 02/12/2026): o MÊS INTEIRO agrupado por semana de planejamento — cada pedido com cliente,
+    modalidade do frete, UF/região, faturamento projetado, datas e risco — mais a projeção do mês e o backlog do próximo mês. Mesma base
+    da Listagem Geral (`_pedidos_pcp_por_semana` / `_resumo_mes_pcp`). Devolve (blocos, risco): o mini painel cobre todos os pedidos do mês."""
+    rotulos = sorted(gerar_semanas_pcp(meses_atras=0, meses_frente=0, hoje=hoje), key=lambda r: _chave_semana_pcp(r) or (9999, 99, 0))
+    atual = next((r for r in rotulos if (_fim_semana_pcp(r) or date.max) >= hoje), None)
+    por = _pedidos_pcp_por_semana(rotulos)
     mes = _resumo_mes_pcp(hoje.year, hoje.month)
-    blocos.append(_planta_bloco(f"Projeção do mês · {mes['mes_label']}", "", [], [],
-                                [{"rot": "Pedidos projetados", "valor": mes["pedidos_total"]},
-                                 {"rot": "Faturamento projetado", "valor": _moeda_brl_py(mes["valor_total"])},
-                                 {"rot": "A liberar (backlog)", "valor": f"{mes['pedidos_em_aberto']} · {_moeda_brl_py(mes['valor_em_aberto'])}"}]))
     ny, nm = _somar_meses(hoje.year, hoje.month, 1)
     prox = _resumo_mes_pcp(ny, nm)
-    blocos.append(_planta_bloco(f"Backlog do próximo mês · {prox['mes_label']}", "", [], [],
-                                [{"rot": "Pedidos a liberar", "valor": f"{prox['pedidos_em_aberto']} de {prox['pedidos_total']}"},
-                                 {"rot": "Faturamento projetado", "valor": _moeda_brl_py(prox["valor_total"])},
-                                 {"rot": "Backlog a liberar", "valor": _moeda_brl_py(prox["valor_em_aberto"])}]))
-    # mini gestão de risco: todos os pedidos projetados do mês
+    blocos = [
+        _planta_bloco(f"Projeção do mês · {mes['mes_label']}", "", [], [],
+                      [{"rot": "Pedidos projetados", "valor": mes["pedidos_total"]},
+                       {"rot": "Faturamento projetado", "valor": _moeda_brl_py(mes["valor_total"])},
+                       {"rot": "Já liberados", "valor": f"{mes['pedidos_finalizados']} · {_moeda_brl_py(mes['valor_finalizado'])}"},
+                       {"rot": "A liberar (backlog)", "valor": f"{mes['pedidos_em_aberto']} · {_moeda_brl_py(mes['valor_em_aberto'])}"}]),
+        _planta_bloco(f"Backlog do próximo mês · {prox['mes_label']}", "", [], [],
+                      [{"rot": "Pedidos a liberar", "valor": f"{prox['pedidos_em_aberto']} de {prox['pedidos_total']}"},
+                       {"rot": "Faturamento projetado", "valor": _moeda_brl_py(prox["valor_total"])},
+                       {"rot": "Backlog a liberar", "valor": _moeda_brl_py(prox["valor_em_aberto"])}]),
+    ]
+    cols = [("PV", 62), ("Cliente", 180), ("Frete", 104), ("UF / Região", 180), ("Faturamento projetado", 176, True), ("Entrega cliente", 122), ("Liberação PCP", 120)]
+    for rot in rotulos:
+        peds = sorted(por.get(rot, {}).values(), key=lambda p: (p["data_solicitada_cliente"] is None, p["data_solicitada_cliente"] or date.max))
+        concl = sum(1 for p in peds if p["finalizado"])
+        atras = sum(1 for p in peds if not p["finalizado"] and p["data_prevista_pcp"] and p["data_prevista_pcp"] < hoje)
+        rows = [([p["pedido_venda"], p["cliente"], (p.get("frete") or "").strip().upper(), _planta_uf_regiao(p), _moeda_brl_py(p["valor"]),
+                  _planta_data(p["data_solicitada_cliente"]), _planta_data(p["data_prevista_pcp"])], _planta_meta_pedido_pcp(p, hoje)) for p in peds]
+        nome = rot.replace("SEMANA ", "S").replace(" / ", "/") + (" · semana atual" if rot == atual else "")
+        blocos.append(_planta_bloco(nome, f"{len(peds)} {'pedido' if len(peds) == 1 else 'pedidos'} · {_moeda_brl_py(sum(p['valor'] for p in peds))} projetados · "
+                                    f"{concl} já liberados · {atras} atrasados", cols, rows))
     linhas = [_planta_meta_pedido_pcp(p, hoje) for p in mes["lista_finalizados"] + mes["lista_em_aberto"]]
     risco = planta360.resumo_risco(linhas, ("pedido", "pedidos"), rotulo_valor="em pedidos atrasados ou em risco (faturamento projetado)")
     risco["escopo"] = f"{len(linhas)} pedidos projetados de {mes['mes_label']}"
@@ -15603,7 +15662,7 @@ def _expedicao_com_evidencia(go):
     return bool(go.go_numero_nf or go.go_data_emissao_nf)
 
 
-def _expedidos_recentes_painel(hoje=None):
+def _expedidos_recentes_painel(hoje=None, janela_dias=2):
     """Aviso do Painel (Radar operacional): o que saiu da Expedição hoje e
     ontem. Regra do Bruno (09/11/2026): a data de expedição vem SÓ da
     Logística. Com a integração ligada, só entra no aviso o pedido cuja
@@ -15613,12 +15672,14 @@ def _expedidos_recentes_painel(hoje=None):
     Sem integração configurada, usa a data do site como antes."""
     hoje = hoje or _hoje_brt()
     ontem = hoje - timedelta(days=1)
+    # `janela_dias` = quantos dias olhar para trás (2 = hoje e ontem, como sempre; a PLANTA 360° usa 7)
+    datas = [hoje - timedelta(days=i) for i in range(max(2, janela_dias))]
     configurado = logistica_api.configurado()
     pedidos = (PedidoOperacao.query
-               .filter(PedidoOperacao.go_data_pedido_expedido.in_([hoje, ontem]))
+               .filter(PedidoOperacao.go_data_pedido_expedido.in_(datas))
                .order_by(PedidoOperacao.go_data_pedido_expedido.desc(), PedidoOperacao.cliente).all())
     regs = _logistica_regs_por_base() if pedidos else {}
-    dias = {"hoje": [], "ontem": []}
+    por_dia = {d: [] for d in datas}
     nao_confirmados = []
     liberados_sem_expedicao = []  # tem "data de expedição", mas sem NF: foi só liberado p/ coleta, não expedido
 
@@ -15653,7 +15714,7 @@ def _expedidos_recentes_painel(hoje=None):
         achadas = []
         for r in logistica_api._remessas(payload):
             rid = logistica_api.normalizar_pedido(r.get("id"))
-            if "/" in rid and logistica_api._data(r.get("data_expedicao")) in (hoje, ontem) and rid not in conhecidos:
+            if "/" in rid and logistica_api._data(r.get("data_expedicao")) in datas and rid not in conhecidos:
                 achadas.append((rid, r))
         if achadas:
             sub_por_go[go.id] = achadas
@@ -15678,7 +15739,7 @@ def _expedidos_recentes_painel(hoje=None):
                 if not (nfs_r or _expedicao_com_evidencia(go)):
                     liberados_sem_expedicao.append(rid)  # sem NF: liberação p/ coleta, não expedição
                     continue
-                dias["hoje" if exp_r == hoje else "ontem"].append({
+                por_dia[exp_r].append({
                     "id": go.id,
                     "liberacao_efetiva": (liberacao_pcp.get(rid) or {}).get("efetiva"),
                     "expedido_em": exp_r,
@@ -15711,7 +15772,7 @@ def _expedidos_recentes_painel(hoje=None):
             emb_manual = bool(go.go_embarque_manual_em and (m is None or not m.get("go_data_pedido_expedido")))
             if emb_manual:
                 pass  # embarque lançado à mão (Logística ainda não registrou): vale a data do site
-            elif m is None or m.get("go_data_pedido_expedido") not in (hoje, ontem):
+            elif m is None or m.get("go_data_pedido_expedido") not in datas:
                 nao_confirmados.append(rotulo or go.pedido_venda or str(go.id))
                 continue
             if not emb_manual:
@@ -15725,7 +15786,7 @@ def _expedidos_recentes_painel(hoje=None):
         valor = go.go_valor_pedido_operacao or 0.0
         if pr_parte is not None and pr_parte.valor_total:
             valor = pr_parte.valor_total
-        dias["hoje" if exp_data == hoje else "ontem"].append({
+        por_dia[exp_data].append({
             "id": go.id,
             "liberacao_efetiva": efetiva,
             "expedido_em": exp_data,
@@ -15740,8 +15801,10 @@ def _expedidos_recentes_painel(hoje=None):
             "via_logistica": via_log,
         })
     st = _logistica_status_resumo()
+    dias = {"hoje": por_dia[hoje], "ontem": por_dia[ontem]}
     return {
         "hoje": dias["hoje"], "ontem": dias["ontem"],
+        "por_dia": por_dia,
         "total": len(dias["hoje"]) + len(dias["ontem"]),
         "valor_hoje": sum(i["valor"] for i in dias["hoje"]),
         "logistica_ok": bool(st["configurado"] and st["ultimo_sucesso"]),

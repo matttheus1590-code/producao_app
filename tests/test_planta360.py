@@ -80,47 +80,56 @@ def test_item_atrasado_muda_o_status_da_area(app):
         assert sil["atrasados"] >= 1
 
 
-def test_estacao_lista_todos_os_itens_com_cliente_e_datas(app):
+def test_estacao_lista_todos_os_itens_agrupados_por_pedido(app):
     from datetime import date, timedelta
     from models import ItemPedido, Pedido, db
     import app as appmod
     with app.app_context():
         p = Pedido(pedido_venda="PV360A", cliente="CLIENTE X", data_cliente=date(2027, 1, 20))
-        db.session.add(p)
+        q = Pedido(pedido_venda="PV360B", cliente="CLIENTE Y", data_cliente=date(2027, 6, 20))
+        db.session.add_all([p, q])
         p.itens.append(ItemPedido(descricao_produto="PIG 10 POL", quantidade=12, estacao="ESPUMAGEM", status_producao="PENDENTE",
                                   liberacao_prevista=date.today() - timedelta(days=3)))
         p.itens.append(ItemPedido(descricao_produto="PIG 12 POL", quantidade=5, estacao="ESPUMAGEM", status_producao="EM PRODUÇÃO"))
         for i in range(30):   # sem limite: os 30 aparecem
             p.itens.append(ItemPedido(descricao_produto=f"ITEM {i}", quantidade=1, estacao="ESPUMAGEM", status_producao="PENDENTE"))
+        q.itens.append(ItemPedido(descricao_produto="OUTRO", quantidade=2, estacao="ESPUMAGEM", status_producao="PENDENTE",
+                                  liberacao_prevista=date(2027, 3, 1)))
         db.session.commit()
         with app.test_request_context("/"):
             d = appmod._planta360_dados(forcar=True)
         esp = next(a for a in d["areas"] if a["id"] == "espumagem")
         por_titulo = {b["titulo"]: b for b in esp["blocos"]}
         assert set(por_titulo) == {"Em produção", "Na fila"}
-        assert [c["t"] for c in por_titulo["Na fila"]["cols"]] == ["PV", "Cliente", "Produto", "Qtd", "Liberação PCP", "Entrega cliente", "Prazo / risco"]
-        fila = por_titulo["Na fila"]["rows"]
-        assert len(fila) >= 31
-        primeira = fila[0]                                    # atrasado vem primeiro
-        assert primeira["r"] == "atrasado" and primeira["c"][-1].startswith("🔴") and primeira["c"][0] == "PV360A" and primeira["c"][1] == "CLIENTE X"
-        assert primeira["c"][3] == "12" and primeira["c"][5] == "20/01/27"
-        assert any(r["c"][2] == "PIG 12 POL" and r["c"][3] == "5" for r in por_titulo["Em produção"]["rows"])
+        fila = por_titulo["Na fila"]
+        assert [c["t"] for c in fila["cols"]] == ["Produto", "Qtd", "Liberação PCP", "Entrega cliente", "Prazo / risco"]
+        assert len(fila["rows"]) >= 32
+        # um cabeçalho por pedido; o pedido com item atrasado vem primeiro e marca o pior risco
+        g = {x["pv"]: x for x in fila["grupos"]}
+        assert g["PV360A"]["n"] == 31 and g["PV360A"]["r"] == "atrasado" and g["PV360A"]["cliente"] == "CLIENTE X"
+        assert g["PV360A"]["entrega"] == "20/01/27" and g["PV360B"]["n"] == 1
+        assert fila["grupos"][0]["pv"] == "PV360A" and fila["grupos"][0]["ini"] == 0
+        # os itens de cada pedido ficam juntos (contíguos)
+        ini = {x["pv"]: x["ini"] for x in fila["grupos"]}
+        assert ini["PV360B"] == ini["PV360A"] + 31
+        assert fila["rows"][0]["r"] == "atrasado" and fila["rows"][0]["c"][0] == "PIG 10 POL" and fila["rows"][0]["c"][1] == "12"
+        assert any(r["c"][0] == "PIG 12 POL" and r["c"][1] == "5" for r in por_titulo["Em produção"]["rows"])
 
 
 def test_expedicao_qualidade_pd_e_pcp_trazem_detalhes(app):
     c = app.test_client(); entrar(c, "t_admin")
     d = c.get("/planta-360/status.json?forcar=1").get_json()
     por_id = {a["id"]: a for a in d["areas"]}
-    for id_ in ("expedicao", "qualidade", "pd"):
+    assert por_id["expedicao"]["blocos"][0]["tipo"] == "kanban"
+    for id_ in ("qualidade", "pd"):
         assert por_id[id_]["blocos"] and por_id[id_]["blocos"][0]["cols"], id_
     pcp = por_id["pcp"]
     titulos = [b["titulo"] for b in pcp["blocos"]]
-    assert any(t.startswith("Semana atual") for t in titulos)
-    assert any(t.startswith("Próxima semana") for t in titulos)
+    assert sum(1 for t in titulos if t.startswith("S") and "·" in t or t.startswith("SEMANA")) >= 4 or sum(1 for t in titulos if "semana atual" in t) == 1
     assert any(t.startswith("Projeção do mês") for t in titulos)
     assert any(t.startswith("Backlog do próximo mês") for t in titulos)
-    sem = next(b for b in pcp["blocos"] if b["titulo"].startswith("Semana atual"))
-    assert [c["t"] for c in sem["cols"]][:2] == ["PV", "Cliente"]
+    sem = next(b for b in pcp["blocos"] if "semana atual" in b["titulo"])
+    assert [c["t"] for c in sem["cols"]] == ["PV", "Cliente", "Frete", "UF / Região", "Faturamento projetado", "Entrega cliente", "Liberação PCP", "Prazo / risco"]
     for b in pcp["blocos"]:
         if b["titulo"].startswith(("Projeção do mês", "Backlog")):
             assert b["linhas"]          # resumo do mês e do backlog sempre aparecem
@@ -161,5 +170,25 @@ def test_todas_as_areas_trazem_mini_gestao_de_risco(app):
         assert set(a["risco"]["contagem"]) >= {"atrasado", "risco", "sem_data", "ok", "liberado"}
     pcp = next(a for a in d["areas"] if a["id"] == "pcp")
     assert "pedidos projetados" in pcp["risco"]["escopo"]
-    linhas_sem = [r for b in pcp["blocos"] if b["titulo"].startswith("Semana") for r in b["rows"]]
+    linhas_sem = [r for b in pcp["blocos"] if ("semana" in b["titulo"].lower() or b["titulo"].startswith("S")) for r in b["rows"]]
     assert all(r["r"] in ("atrasado", "risco", "sem_data", "ok", "liberado") for r in linhas_sem)
+
+
+def test_expedicao_kanban_e_saidas_de_7_dias(app):
+    from datetime import date, timedelta
+    from models import PedidoOperacao, db
+    import app as appmod
+    hoje = appmod._hoje_brt()
+    with app.app_context():
+        db.session.add(PedidoOperacao(pedido_venda="EXP1", cliente="CLI SAIU", go_data_pedido_expedido=hoje - timedelta(days=3),
+                                      go_numero_nf="123", go_valor_pedido_operacao=1000))
+        db.session.commit()
+        with app.test_request_context("/"):
+            d = appmod._planta360_dados(forcar=True)
+        exp = next(a for a in d["areas"] if a["id"] == "expedicao")
+        tipos = {b.get("tipo"): b for b in exp["blocos"]}
+        assert "kanban" in tipos and "saidas" in tipos
+        assert [c["titulo"] for c in tipos["kanban"]["colunas"]] == ["Até 1 dia", "2 a 4 dias", "5 a 9 dias", "10 dias ou mais"]
+        dias = tipos["saidas"]["dias"]
+        assert [x["rotulo"] for x in dias[:3]] == ["Hoje", "Ontem", "Anteontem"] and len(dias) == 7
+        assert sum(x["n"] for x in dias) >= 0

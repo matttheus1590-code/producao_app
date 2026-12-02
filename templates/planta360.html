@@ -74,6 +74,38 @@
   .p360-risco-e { font-size: .76rem; color: #64748b; }
   .p360-rchips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .65rem 0 .5rem; }
   .p360-rchip { font-size: .78rem; border-radius: 999px; padding: .15rem .7rem; background: #f1f5f9; color: #334155; }
+  /* agrupado por pedido */
+  .p360-t tr.p360-gh td { background: #eaf0fa; color: #16305c; font-size: .8rem; padding: 6px 8px; border-top: 2px solid #b8c7e0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .p360-t tr.p360-gh.gr-atrasado td { background: #fbd5d1; color: #8f1d14; } .p360-t tr.p360-gh.gr-risco td { background: #ffe9a3; color: #6b4700; }
+  .p360-t tr.p360-gh.gr-liberado td { background: #c4eed3; color: #0b6b2f; } .p360-t tr.p360-gh.gr-sem_data td { background: #e2e8f0; color: #475569; }
+  .p360-gh-e { margin-right: .35rem; } .p360-gh-c { margin-left: .6rem; font-weight: 600; } .p360-gh-m { margin-left: .8rem; font-weight: 500; opacity: .85; font-size: .74rem; }
+  .p360-t tr.p360-item td:first-child { padding-left: 22px; }
+  /* Expedição: kanban por tempo parado */
+  .p360-kanban { display: grid; grid-template-columns: repeat(4, minmax(190px, 1fr)); gap: .6rem; margin-top: .4rem; overflow-x: auto; }
+  .p360-kcol { background: #f4f7fb; border: 1px solid #dde5f0; border-radius: 10px; padding: .45rem; min-width: 190px; }
+  .p360-kcol-h { display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: .8rem; color: #1e293b; }
+  .p360-kcol-h b { background: #fff; border-radius: 999px; padding: 0 .55rem; font-size: .85rem; }
+  .p360-kcol-v { font-size: .72rem; color: #64748b; margin-bottom: .4rem; }
+  .p360-kcol-b { display: flex; flex-direction: column; gap: .35rem; max-height: 340px; overflow-y: auto; }
+  .kc-ok { border-top: 4px solid #2fa36b; } .kc-risco { border-top: 4px solid #f0b400; } .kc-atrasado { border-top: 4px solid #e03b3b; } .kc-critico { border-top: 4px solid #8f1d14; background: #fdf1f0; }
+  .p360-kc { background: #fff; border: 1px solid #e3e9f2; border-radius: 8px; padding: .35rem .5rem; font-size: .76rem; }
+  .p360-kc.crit { border-color: #e9a8a3; }
+  .p360-kc-1 { display: flex; justify-content: space-between; align-items: baseline; } .p360-kc-d { font-weight: 700; color: #b42318; }
+  .p360-kc-2 { color: #475569; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .p360-kc-3 { display: flex; justify-content: space-between; gap: .4rem; color: #64748b; font-size: .7rem; } .p360-kc-3 .semnf { color: #b45309; font-weight: 700; }
+  .p360-kc-4 { font-size: .68rem; color: #64748b; }
+  /* Expedição: saídas dos últimos 7 dias */
+  .p360-saidas { display: flex; flex-direction: column; gap: .3rem; margin-top: .4rem; }
+  .p360-dia { background: #f8fafc; border: 1px solid #e3e9f2; border-radius: 8px; }
+  .p360-dia summary { display: flex; align-items: center; gap: .6rem; padding: .35rem .6rem; cursor: pointer; font-size: .8rem; list-style: none; }
+  .p360-dia summary::-webkit-details-marker { display: none; }
+  .p360-dia-r { font-weight: 700; min-width: 74px; color: #16305c; } .p360-dia-d { color: #64748b; min-width: 42px; }
+  .p360-dia-n { background: #d9f7e3; color: #0b6b2f; border-radius: 999px; padding: 0 .55rem; min-width: 26px; text-align: center; }
+  .p360-dia.zero .p360-dia-n { background: #eef2f7; color: #94a3b8; } .p360-dia.zero { opacity: .75; }
+  .p360-dia-v { margin-left: auto; color: #475569; font-weight: 600; }
+  .p360-dia ul { margin: 0; list-style: none; padding: 0 .6rem .45rem .7rem; font-size: .76rem; color: #334155; }
+  .p360-dia li span { display: block; color: #64748b; font-size: .7rem; }
+  @media (max-width: 700px) { .p360-kanban { grid-template-columns: 1fr; } .p360-kcol-b { max-height: 260px; } }
   .p360-rchip.r-atrasado { background: #ffd9d6; color: #b42318; }
   .p360-rchip.r-risco { background: #fff0b3; color: #7a5200; }
   .p360-rchip.r-liberado { background: #d9f7e3; color: #0b6b2f; }

@@ -39,15 +39,34 @@ const EMO_CLASSE = { atrasado: "🔴", risco: "🟡", sem_data: "⚪", ok: "🟢
 function tabelaHtml(b) {
   const rows = b.rows || [];
   if (!rows.length) return `<div class="p360-vazio">Nenhum item agora</div>`;
+  const grupos = {}; (b.grupos || []).forEach(g => { grupos[g.ini] = g; });
+  const nc = b.cols.length;
+  const cab = g => `<tr class="p360-gh gr-${g.r}" title="${esc(g.m)}"><td colspan="${nc}"><span class="p360-gh-e">${g.emoji}</span><b>PV ${esc(g.pv)}</b>` +
+    `<span class="p360-gh-c">${esc(g.cliente)}</span><span class="p360-gh-m">${g.n} ${g.n === 1 ? "item" : "itens"} · ${esc(g.un)} un · entrega ${esc(g.entrega)}</span></td></tr>`;
   return `<div class="p360-scrollx"><table class="p360-t" style="min-width:${larguraTabela(b)}px"><colgroup>${b.cols.map(c => `<col style="width:${c.w}px">`).join("")}</colgroup>` +
     `<thead><tr>${b.cols.map(c => `<th class="${c.n ? "n" : ""}">${esc(c.t)}</th>`).join("")}</tr></thead><tbody>` +
-    rows.map(r => `<tr class="r-${r.r}">${r.c.map((v, i) => `<td class="${b.cols[i].n ? "n" : ""}" title="${esc(i === r.c.length - 1 ? r.m : v)}">${esc(v)}</td>`).join("")}</tr>`).join("") + `</tbody></table></div>`;
+    rows.map((r, k) => (grupos[k] ? cab(grupos[k]) : "") + `<tr class="r-${r.r} ${b.grupos ? "p360-item" : ""}">${r.c.map((v, i) => `<td class="${b.cols[i].n ? "n" : ""}" title="${esc(i === r.c.length - 1 ? r.m : v)}">${esc(v)}</td>`).join("")}</tr>`).join("") + `</tbody></table></div>`;
+}
+/* Expedição: kanban visual por tempo parado */
+function kanbanHtml(b) {
+  const card = c => `<div class="p360-kc ${c.dias >= 10 ? "crit" : ""}" title="${esc(c.transp || "")}"><div class="p360-kc-1"><b>PV ${esc(c.pv)}</b><span class="p360-kc-d">${c.dias} d</span></div>` +
+    `<div class="p360-kc-2">${esc(c.cliente)}</div><div class="p360-kc-3"><span>${esc(c.frete || "")}</span><span class="${c.sem_nf ? "semnf" : ""}">${c.sem_nf ? "sem NF" : "NF " + esc(c.nf)}</span><span>${esc(c.valor)}</span></div>` +
+    (c.coleta ? `<div class="p360-kc-4">coleta prevista ${esc(c.coleta)}</div>` : "") + `</div>`;
+  return `<div class="p360-kanban">${b.colunas.map(col => `<div class="p360-kcol kc-${col.cls}"><div class="p360-kcol-h"><span>${col.emoji} ${esc(col.titulo)}</span><b>${col.total}</b></div>` +
+    `<div class="p360-kcol-v">${esc(col.valor)}</div><div class="p360-kcol-b">${col.cards.length ? col.cards.map(card).join("") : `<div class="p360-vazio">Nada parado aqui</div>`}</div></div>`).join("")}</div>`;
+}
+/* Expedição: o que saiu nos últimos 7 dias (hoje, ontem, anteontem...) */
+function saidasHtml(b) {
+  return `<div class="p360-saidas">${b.dias.map((d, i) => `<details class="p360-dia ${d.n ? "tem" : "zero"}" ${i < 2 && d.n ? "open" : ""}><summary><span class="p360-dia-r">${esc(d.rotulo)}</span><span class="p360-dia-d">${esc(d.data)}</span>` +
+    `<b class="p360-dia-n">${d.n}</b><span class="p360-dia-v">${d.n ? esc(d.valor) : "nada saiu"}</span></summary>` +
+    (d.n ? `<ul>${d.pedidos.map(p => `<li><b>PV ${esc(p.pv)}</b> ${esc(p.cliente)}<span>${esc(p.frete)}${p.nf ? " · NF " + esc(p.nf) : ""}${p.transp ? " · " + esc(p.transp) : ""} · ${esc(p.valor)}</span></li>`).join("")}</ul>` : "") + `</details>`).join("")}</div>`;
 }
 function blocoHtml(b) {
   const lin = (b.linhas || []).length ? `<ul class="p360-met">${b.linhas.map(l => `<li class="${l.alerta ? "alerta" : ""}"><span class="p360-rot" title="${esc(l.rot)}">${esc(l.rot)}</span><b>${esc(l.valor)}</b></li>`).join("")}</ul>` : "";
   const tem = b.cols && b.cols.length;
-  return `<section class="p360-bloco ${tem ? "" : "p360-bloco-lin"}"><div class="p360-bloco-t">${esc(b.titulo)}</div>` +
-    (b.resumo ? `<div class="p360-bloco-r">${esc(b.resumo)}</div>` : "") + (tem ? tabelaHtml(b) : "") + lin + `</section>`;
+  const corpo = b.tipo === "kanban" ? kanbanHtml(b) : b.tipo === "saidas" ? saidasHtml(b) : (tem ? tabelaHtml(b) : "");
+  return `<section class="p360-bloco ${tem || b.tipo ? "" : "p360-bloco-lin"}"><div class="p360-bloco-t">${esc(b.titulo)}</div>` +
+    (b.resumo ? `<div class="p360-bloco-r">${esc(b.resumo)}</div>` : "") + corpo + lin + `</section>`;
 }
 function riscoHtml(a) {
   const r = a.risco; if (!r) return "";
