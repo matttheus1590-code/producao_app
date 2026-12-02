@@ -24875,7 +24875,7 @@ def register_routes(app):
         if erro:
             flash(erro, "danger")
         elif reg.colunas_pendentes:
-            flash("Recebi a planilha, mas não achei a coluna do valor. Escolha abaixo qual coluna é o valor faturado.", "warning")
+            flash("Recebi a planilha, mas não achei a coluna do valor. Escolha abaixo qual coluna é o valor da nota.", "warning")
         else:
             flash(f"Planilha de {MESES_PT_EXTENSO[mes - 1]}/{ano} recebida: {reg.n_linhas} notas, total {_moeda_brl_py(reg.total)}.", "success")
         return redirect(destino)
@@ -24915,12 +24915,12 @@ def register_routes(app):
         dados = _faturamento_projetado_x_realizado(ano)
         wb = Workbook()
         ws = wb.active
-        ws.title = f"Projetado x Realizado {ano}"
-        ws.append(["Mês", "Projetado (Listagem Geral)", "Realizado (Fiscal)", "Diferença", "% atingido", "Pedidos planejados"])
+        ws.title = f"Faturamento {ano}"
+        ws.append(["Mês", "Faturamento projetado", "Faturamento realizado", "Diferença", "% realizado / projetado", "Pedidos no projetado"])
         for m in dados["meses"]:
             ws.append([m["label_ext"], m["projetado"], m["realizado"], m["diferenca"],
                        None if m["pct"] is None else m["pct"] / 100, m["pedidos"]])
-        ws.append(["TOTAL DO ANO", dados["projetado_ano"], dados["acum_realizado"], None, None, None])
+        ws.append(["TOTAL", dados["projetado_ano"], dados["acum_realizado"], None, None, None])
         for linha in ws.iter_rows(min_row=2, min_col=2, max_col=4):
             for c in linha:
                 c.number_format = '"R$" #,##0.00'

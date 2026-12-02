@@ -59,7 +59,7 @@ def test_tela_abre_e_mostra_projetado_do_mes(app, plano):
     c = app.test_client()
     entrar(c, "t_admin")
     r = c.get("/faturamento?ano=2026&mes=12")
-    assert r.status_code == 200 and "Projetado" in r.get_data(as_text=True)
+    assert r.status_code == 200 and "Faturamento projetado" in r.get_data(as_text=True)
     d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
     assert d["projetado"] == 10000.0 and d["n_pedidos"] == 2 and d["realizado"] is None and d["pct"] is None
 

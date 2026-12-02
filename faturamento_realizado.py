@@ -2,7 +2,7 @@
 
 Fluxo: o projetado vem da Listagem Geral (planejamento PCP); no fim do mês o Bruno
 envia, na própria tela "Faturamento e Projeção", a planilha do Fiscal com tudo o
-que foi faturado. Este módulo só lê a planilha (xlsx/csv) e devolve as linhas —
+que foi emitido. Este módulo só lê a planilha (xlsx/csv) e devolve as linhas —
 não conhece Flask nem banco.
 
 A planilha do Fiscal pode ter colunas com nomes variados ("Valor Total NF",
@@ -180,7 +180,7 @@ def ler(conteudo, nome, mapa=None):
             usado[papel] = int(idx)
     if "valor" not in usado:
         raise SemColunaValor(
-            "Não encontrei a coluna do valor faturado. Colunas lidas: " + ", ".join(c for c in cab if c)[:300]
+            "Não encontrei a coluna do valor da nota. Colunas lidas: " + ", ".join(c for c in cab if c)[:300]
             + ". Escolha a coluna certa na tela.")
 
     def cel(l, papel):
