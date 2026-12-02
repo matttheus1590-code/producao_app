@@ -124,3 +124,56 @@ def test_exportar_excel(app, plano):
     entrar(c, "t_admin")
     r = c.get("/faturamento/exportar.xlsx?ano=2026")
     assert r.status_code == 200 and r.data[:2] == b"PK" and "xlsx" in r.headers["Content-Disposition"]
+
+
+@pytest.fixture()
+def cenario(app):
+    """Três pedidos planejados em DEZ/2026: CIF/SP (1.000), FOB/BA (2.000) e exportação para o Chile (4.000)."""
+    with app.app_context():
+        ItemPedido.query.filter(ItemPedido.planejamento_semanal.like("%DEZ / 2026")).delete(synchronize_session=False)
+        for pv, frete, uf, pais, valor in (("9301", "CIF", "SP", "Brasil", 1000.0), ("9302", "FOB", "BA", "Brasil", 2000.0),
+                                           ("9303", "EXPORTAÇÃO", "", "Chile", 4000.0)):
+            p = Pedido.query.filter_by(pedido_venda=pv).first() or Pedido(pedido_venda=pv, cliente="C" + pv)
+            p.frete, p.estado, p.pais = frete, uf, pais
+            if p.id is None:
+                db.session.add(p)
+            p.itens.append(ItemPedido(descricao_produto="X", quantidade=1, custo_unitario=valor, planejamento_semanal="SEMANA 02 / DEZ / 2026"))
+        db.session.commit()
+
+
+def _cenario(c, por, periodo="mes"):
+    d = c.get(f"/faturamento/cenarios.json?ano=2026&mes=12&por={por}&periodo={periodo}").get_json()
+    return d, {x["nome"]: x["total"] for x in d["categorias"]}
+
+
+def test_cenarios_somam_o_projetado_em_cada_recorte(app, cenario):
+    c = app.test_client()
+    entrar(c, "t_admin")
+    d, v = _cenario(c, "frete")
+    assert d["total"] == 7000.0 and v == {"EXPORTAÇÃO": 4000.0, "FOB": 2000.0, "CIF": 1000.0}
+    assert d["categorias"][0]["pct"] == pytest.approx(57.1, abs=0.1) and d["n_pedidos"] == 3
+    _, v = _cenario(c, "regiao")
+    assert v == {"Exportação": 4000.0, "Nordeste": 2000.0, "Sudeste": 1000.0}
+    _, v = _cenario(c, "estado")
+    assert v == {"Exportação": 4000.0, "BA": 2000.0, "SP": 1000.0}
+    _, v = _cenario(c, "escopo")
+    assert v == {"Exportação": 4000.0, "Nacional": 3000.0}
+    d, _ = _cenario(c, "escopo", "ano")
+    assert d["total"] == 7000.0 and len(d["meses"]) == 12
+    d, _ = _cenario(c, "escopo", "6m")
+    assert len(d["meses"]) == 6
+    assert c.get("/faturamento/cenarios.json?ano=2026&mes=12&por=xyz").get_json()["por"] == "frete"  # valor inválido cai no padrão
+
+
+def test_backlog_dos_proximos_6_meses(app, cenario):
+    from datetime import date
+    import app as A
+    with app.app_context():
+        b = A._backlog_proximos_meses(hoje=date(2026, 12, 2))
+    assert [m["label"] for m in b["meses"]] == ["Dez/26", "Jan/27", "Fev/27", "Mar/27", "Abr/27", "Mai/27"]
+    assert b["meses"][0]["projetado"] == 7000.0 and b["meses"][0]["a_liberar"] == 7000.0 and b["meses"][0]["liberado"] == 0.0
+    assert b["total"]["projetado"] == 7000.0 and b["meses"][1]["projetado"] == 0.0
+    c = app.test_client()
+    entrar(c, "t_admin")
+    html = c.get("/faturamento?ano=2026&mes=12").get_data(as_text=True)
+    assert "Projeção dos próximos 6 meses (backlog)" in html and "Faturamento projetado por cenário" in html

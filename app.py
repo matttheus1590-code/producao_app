@@ -5807,6 +5807,7 @@ def _pedidos_pcp_por_semana(rotulos):
                 "data_efetiva_liberacao": None,
                 "frete": item.pedido.frete,
                 "estado": item.pedido.estado,
+                "pais": item.pedido.pais,
                 "finalizado": True,
             },
         )
@@ -11841,6 +11842,96 @@ def _dados_faturamento_projecao(ano, mes, cliente=None, regiao=None, vendedor=No
 
 def _moeda_brl_py(valor):
     return "R$ " + "{:,.2f}".format(valor or 0).replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _meses_do_periodo(periodo, ano, mes, hoje=None):
+    """Lista de (ano, mês) de um período da tela Faturamento e Projeção: "mes" (o mês em foco),
+    "6m" (6 meses a partir do mês de hoje) ou "ano" (os 12 meses do ano em vista)."""
+    hoje = hoje or date.today()
+    if periodo == "ano":
+        return [(ano, m) for m in range(1, 13)]
+    if periodo == "6m":
+        return [_somar_meses(hoje.year, hoje.month, i) for i in range(6)]
+    return [(ano, mes)]
+
+
+def _backlog_proximos_meses(hoje=None, n=6):
+    """Quadrante "Projeção dos próximos 6 meses (backlog)" (Bruno, 02/12/2026): mês a mês, a partir do mês
+    de hoje, o faturamento projetado da Listagem Geral dividido em "a liberar" (o backlog: pedidos com algum
+    item sem liberação real) e "já liberado". Mesma base (`_resumo_mes_pcp`) da tabela do ano, então os números batem."""
+    hoje = hoje or date.today()
+    meses, tot = [], {"projetado": 0.0, "a_liberar": 0.0, "liberado": 0.0, "pedidos": 0, "pedidos_a_liberar": 0}
+    for i in range(n):
+        a, m = _somar_meses(hoje.year, hoje.month, i)
+        r = _resumo_mes_pcp(a, m)
+        linha = {"ano": a, "mes": m, "label": f"{MESES_PT[m - 1]}/{str(a)[2:]}", "label_ext": f"{MESES_PT_EXTENSO[m - 1]}/{a}",
+                 "atual": i == 0, "projetado": r["valor_total"], "a_liberar": r["valor_em_aberto"],
+                 "liberado": r["valor_finalizado"], "pedidos": r["pedidos_total"], "pedidos_a_liberar": r["pedidos_em_aberto"]}
+        meses.append(linha)
+        for k in tot:
+            tot[k] += linha[k]
+    tot = {k: round(v, 2) if isinstance(v, float) else v for k, v in tot.items()}
+    return {"meses": meses, "total": tot, "de": meses[0]["label_ext"], "ate": meses[-1]["label_ext"]}
+
+
+_CENARIOS = {"frete": "Modalidade de frete", "regiao": "Região do Brasil", "estado": "Estado (UF)", "escopo": "Nacional × Exportação"}
+
+
+def _sem_acento_min(txt):
+    return "".join(c for c in unicodedata.normalize("NFD", str(txt or "")) if unicodedata.category(c) != "Mn").strip().lower()
+
+
+def _pedido_e_exportacao(frete, pais):
+    """Exportação = país diferente de Brasil (quando preenchido) ou modalidade de frete EXPORTAÇÃO."""
+    pais_n = _sem_acento_min(pais)
+    if pais_n and pais_n not in ("brasil", "brazil", "br"):
+        return True
+    return _sem_acento_min(frete) == "exportacao"
+
+
+def _categoria_cenario(por, p):
+    exp = _pedido_e_exportacao(p.get("frete"), p.get("pais"))
+    if por == "escopo":
+        return "Exportação" if exp else "Nacional"
+    if por == "frete":
+        return (p.get("frete") or "").strip().upper() or "Não informado"
+    uf = (p.get("estado") or "").strip().upper()
+    if exp:
+        return "Exportação"
+    if por == "regiao":
+        return REGIAO_POR_UF.get(uf) or "Não identificada"
+    return uf or "Sem UF"
+
+
+def _projetado_por_cenario(meses, por):
+    """Faturamento projetado (Listagem Geral) dos `meses` [(ano, mês)...] repartido por cenário:
+    modalidade de frete, região do Brasil, estado, ou Nacional × Exportação. Cada pedido conta uma vez por mês
+    (soma dos itens planejados naquele mês), então o total sempre bate com o projetado do período."""
+    por = por if por in _CENARIOS else "frete"
+    cats = {}
+    for i, (a, m) in enumerate(meses):
+        rotulos = gerar_semanas_pcp(meses_atras=0, meses_frente=0, hoje=date(a, m, 1))
+        por_mes = {}
+        for grupo in _pedidos_pcp_por_semana(rotulos).values():
+            for pid, d in grupo.items():
+                alvo = por_mes.setdefault(pid, {**d, "valor": 0.0})
+                alvo["valor"] += d["valor"]
+        for pid, d in por_mes.items():
+            c = cats.setdefault(_categoria_cenario(por, d), {"valores": [0.0] * len(meses), "pedidos": set()})
+            c["valores"][i] += d["valor"]
+            c["pedidos"].add(pid)
+    total = sum(sum(c["valores"]) for c in cats.values())
+    lista = []
+    for nome, c in cats.items():
+        soma = round(sum(c["valores"]), 2)
+        lista.append({"nome": nome, "total": soma, "pct": round(100 * soma / total, 1) if total else 0.0,
+                      "pedidos": len(c["pedidos"]), "valores": [round(v, 2) for v in c["valores"]]})
+    lista.sort(key=lambda x: -x["total"])
+    return {"por": por, "por_label": _CENARIOS[por], "total": round(total, 2), "categorias": lista,
+            "meses": [f"{MESES_PT[m - 1]}/{str(a)[2:]}" for a, m in meses],
+            "periodo_label": (f"{MESES_PT_EXTENSO[meses[0][1] - 1]}/{meses[0][0]}" if len(meses) == 1 else
+                              f"{MESES_PT_EXTENSO[meses[0][1] - 1]}/{meses[0][0]} a {MESES_PT_EXTENSO[meses[-1][1] - 1]}/{meses[-1][0]}"),
+            "n_pedidos": len({pid for c in cats.values() for pid in c["pedidos"]})}
 
 
 def _faturamento_projetado_x_realizado(ano, hoje=None):
@@ -24852,7 +24943,8 @@ def register_routes(app):
         detalhe = _faturamento_detalhe_mes(ano, mes, dados["resumos"][mes])
         resumo_ano = {k: v for k, v in dados.items() if k not in ("resumos", "enviados")}
         return render_template(
-            "faturamento.html", ano=ano, mes=mes, fa=resumo_ano, detalhe=detalhe,
+            "faturamento.html", ano=ano, mes=mes, fa=resumo_ano, detalhe=detalhe, backlog=_backlog_proximos_meses(),
+            cenarios=_CENARIOS,
             pode_enviar=current_user.role in ("ADMIN", "PCP"), anos=list(range(date.today().year - 2, date.today().year + 2)),
         )
 
@@ -24861,6 +24953,15 @@ def register_routes(app):
     def faturamento_mes_json():
         ano, mes = _ano_mes_args()
         return jsonify(_faturamento_detalhe_mes(ano, mes))
+
+    @app.route("/faturamento/cenarios.json")
+    @login_required
+    def faturamento_cenarios_json():
+        """Projetado por cenário (frete / região / UF / nacional×exportação) para o mês em foco, os próximos
+        6 meses ou o ano — alimenta o gráfico dinâmico do quadrante de cenários."""
+        ano, mes = _ano_mes_args()
+        periodo = request.args.get("periodo", "mes")
+        return jsonify(_projetado_por_cenario(_meses_do_periodo(periodo, ano, mes), request.args.get("por", "frete")))
 
     @app.route("/faturamento/realizado", methods=["POST"])
     @requer_role("ADMIN", "PCP")

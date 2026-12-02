@@ -25,10 +25,20 @@
   #fpDetalhe th, #fpDetalhe td { padding: .25rem .4rem; font-size: .84rem; }
   .fp-tag { font-size: .7rem; font-weight: 700; padding: .1rem .45rem; border-radius: 999px; white-space: nowrap; }
   .fp-ok { background: #d1f0dc; color: #0b5a2b; } .fp-pend { background: #fff0c2; color: #7a5a00; } .fp-fora { background: #e3e8f4; color: #1b2a4a; }
+  .fp-sec { font-weight: 700; font-size: .95rem; }
+  .fp-sub { font-size: .76rem; color: #6c757d; }
+  .cn-linha { display: flex; align-items: center; gap: .5rem; padding: .22rem 0; font-size: .85rem; }
+  .cn-nome { width: 6.2rem; font-weight: 700; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .cn-trilho { flex: 1; background: #eef1f6; border-radius: 6px; height: 1.15rem; overflow: hidden; }
+  .cn-trilho > div { height: 100%; border-radius: 6px; transition: width .45s; }
+  .cn-valor { width: 9.6rem; flex: none; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .cn-lista { max-height: 21rem; overflow: auto; }
+  .btn-group .btn.active { background: #1b2a4a; color: #fff; border-color: #1b2a4a; }
   @media (max-width: 575.98px) {
     .fp-box .val { font-size: 1.1rem; } .fp-box { padding: .5rem .6rem; }
     .fp-tabela th, .fp-tabela td { padding: .22rem .3rem; font-size: .78rem; }
     #fpDetalhe th, #fpDetalhe td { padding: .2rem .3rem; font-size: .76rem; }
+    .cn-nome { width: 4.6rem; font-size: .78rem; } .cn-valor { width: 7.6rem; font-size: .76rem; } .cn-linha { gap: .3rem; }
   }
 </style>
 
@@ -104,9 +114,48 @@
     <div class="fp-rolagem table-responsive"><table class="table table-sm table-hover align-middle mb-0" id="fpDetalhe"><thead></thead><tbody></tbody></table></div>
   </div></div></div>
 </div>
+
+<div class="row g-3 mb-4">
+  <div class="col-lg-5"><div class="card h-100"><div class="card-body">
+    <div class="fp-sec">📅 Projeção dos próximos 6 meses (backlog)</div>
+    <div class="fp-sub mb-2" id="blSub"></div>
+    <div style="height:190px"><canvas id="blGrafico"></canvas></div>
+    <div class="table-responsive mt-2"><table class="table table-sm align-middle mb-0 fp-tabela" id="blTabela">
+      <thead><tr><th>Mês</th><th class="fp-num lh-sm">Faturamento<br>projetado</th><th class="fp-num lh-sm">A liberar<br>(backlog)</th><th class="fp-num">Pedidos</th></tr></thead>
+      <tbody></tbody><tfoot></tfoot>
+    </table></div>
+  </div></div></div>
+
+  <div class="col-lg-7"><div class="card h-100"><div class="card-body">
+    <div class="fp-sec mb-2">🧭 Faturamento projetado por cenário</div>
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+      <div class="btn-group btn-group-sm" role="group" id="cnPor">
+        {% for k, rot in cenarios.items() %}<button type="button" class="btn btn-outline-secondary{{ ' active' if loop.first }}" data-por="{{ k }}">{{ rot }}</button>{% endfor %}
+      </div>
+    </div>
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+      <div class="btn-group btn-group-sm" role="group" id="cnPeriodo">
+        <button type="button" class="btn btn-outline-secondary active" data-periodo="mes" id="cnBtnMes">Mês em foco</button>
+        <button type="button" class="btn btn-outline-secondary" data-periodo="6m">Próximos 6 meses</button>
+        <button type="button" class="btn btn-outline-secondary" data-periodo="ano">Ano {{ ano }}</button>
+      </div>
+      <div class="btn-group btn-group-sm" role="group" id="cnVisao" style="display:none">
+        <button type="button" class="btn btn-outline-secondary active" data-visao="total">📊 Total</button>
+        <button type="button" class="btn btn-outline-secondary" data-visao="mensal">📈 Mês a mês</button>
+      </div>
+    </div>
+    <div class="d-flex justify-content-between flex-wrap align-items-baseline mb-1">
+      <div class="small"><strong id="cnTitulo"></strong> <span class="text-muted" id="cnPeriodoLabel"></span></div>
+      <div class="small" id="cnTotal"></div>
+    </div>
+    <div id="cnLista" class="cn-lista"></div>
+    <div id="cnMensalBox" style="display:none;height:300px"><canvas id="cnGrafico"></canvas></div>
+  </div></div></div>
+</div>
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='vendor/chartjs/chart.umd.min.js') }}"></script>
 <script>
 (function () {
   var FA = {{ fa | tojson }};
@@ -121,6 +170,8 @@
   function n0(v) { return v === null || v === undefined ? "—" : fmt0.format(v); }
   function esc(t) { return String(t === null || t === undefined ? "" : t).replace(/[&<>"]/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
   function $(id) { return document.getElementById(id); }
+  var BL = {{ backlog | tojson }};
+  var CORES = ["#3d7de8", "#2f9e75", "#e0a800", "#8e5bd1", "#d9534f", "#17a2b8", "#8b97a8"];
   var NOMES = ["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
   function corPct(p) { return p === null ? "#adb5bd" : (p >= 100 ? "#198754" : (p >= 90 ? "#e0a800" : "#c0392b")); }
 
@@ -216,12 +267,72 @@
     }
   }
 
+  /* ---- Quadrante 1: backlog dos próximos 6 meses ---- */
+  function montarBacklog() {
+    $("blSub").textContent = BL.de + " a " + BL.ate + " · faturamento projetado da Listagem Geral; “a liberar” = pedidos ainda com item sem liberação";
+    document.querySelector("#blTabela tbody").innerHTML = BL.meses.map(function (m) {
+      return "<tr><td class='fw-bold'>" + m.label + (m.atual ? ' <span class="fp-tag fp-fora">atual</span>' : "") + "</td><td class='fp-num'>" + n0(m.projetado) + "</td><td class='fp-num'>" + n0(m.a_liberar) + "</td><td class='fp-num'>" + m.pedidos + "</td></tr>";
+    }).join("");
+    var t = BL.total;
+    document.querySelector("#blTabela tfoot").innerHTML = "<tr class='table-light fw-bold'><td>Total</td><td class='fp-num'>" + n0(t.projetado) + "</td><td class='fp-num'>" + n0(t.a_liberar) + "</td><td class='fp-num'>" + t.pedidos + "</td></tr>";
+    new Chart($("blGrafico"), { type: "bar",
+      data: { labels: BL.meses.map(function (m) { return m.label; }), datasets: [
+        { label: "A liberar (backlog)", data: BL.meses.map(function (m) { return Math.round(m.a_liberar / 1000); }), backgroundColor: "#3d7de8" },
+        { label: "Já liberado", data: BL.meses.map(function (m) { return Math.round(m.liberado / 1000); }), backgroundColor: "#b6cdf0" } ] },
+      options: { maintainAspectRatio: false, plugins: { legend: { position: "bottom", labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: function (c) { return c.dataset.label + ": R$ " + fmt0.format(c.raw * 1000); } } } },
+        scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, ticks: { callback: function (v) { return fmt0.format(v) + " mil"; } } } } } });
+  }
+
+  /* ---- Quadrante 2: projetado por cenário (filtro + gráfico dinâmico) ---- */
+  var cn = { por: "frete", periodo: "mes", visao: "total", dados: null }, cnGraf = null;
+  function cnCarregar() {
+    var url = "{{ url_for('faturamento_cenarios_json') }}?ano=" + ANO + "&mes=" + estado.mes + "&por=" + cn.por + "&periodo=" + cn.periodo;
+    $("cnLista").style.opacity = ".5";
+    fetch(url, { headers: { "X-Requested-With": "fetch" } }).then(function (r) { return r.json(); }).then(function (d) { cn.dados = d; cnRender(); });
+  }
+  function cnRender() {
+    var d = cn.dados; if (!d) return;
+    $("cnLista").style.opacity = "1";
+    var multi = d.meses.length > 1;
+    $("cnVisao").style.display = multi ? "" : "none";
+    if (!multi) cn.visao = "total";
+    document.querySelectorAll("#cnVisao .btn").forEach(function (b) { b.classList.toggle("active", b.dataset.visao === cn.visao); });
+    $("cnTitulo").textContent = d.por_label;
+    $("cnPeriodoLabel").textContent = "· " + d.periodo_label;
+    $("cnTotal").innerHTML = "Total <b>" + brlK(d.total) + "</b> · " + d.n_pedidos + " pedido(s)";
+    var mensal = cn.visao === "mensal" && multi;
+    $("cnLista").style.display = mensal ? "none" : "";
+    $("cnMensalBox").style.display = mensal ? "" : "none";
+    if (!d.categorias.length) { $("cnLista").innerHTML = "<div class='text-muted text-center py-4'>Nenhum pedido projetado neste período.</div>"; if (cnGraf) { cnGraf.destroy(); cnGraf = null; } return; }
+    var max = d.categorias[0].total || 1;
+    $("cnLista").innerHTML = d.categorias.map(function (c, i) {
+      return '<div class="cn-linha" title="' + esc(c.nome) + " · " + c.pedidos + ' pedido(s)"><div class="cn-nome">' + esc(c.nome) + '</div><div class="cn-trilho"><div style="width:' + (100 * c.total / max) + "%;background:" + CORES[Math.min(i, CORES.length - 1)] + '"></div></div><div class="cn-valor"><b>' + brlK(c.total) + "</b> · " + c.pct.toFixed(0) + "%</div></div>";
+    }).join("");
+    if (mensal) {
+      var top = d.categorias.slice(0, 6), resto = d.categorias.slice(6), series = top.map(function (c, i) { return { label: c.nome, data: c.valores.map(function (v) { return Math.round(v / 1000); }), backgroundColor: CORES[i] }; });
+      if (resto.length) series.push({ label: "Demais", data: d.meses.map(function (_, j) { return Math.round(resto.reduce(function (s, c) { return s + c.valores[j]; }, 0) / 1000); }), backgroundColor: CORES[6] });
+      if (cnGraf) cnGraf.destroy();
+      cnGraf = new Chart($("cnGrafico"), { type: "bar", data: { labels: d.meses, datasets: series },
+        options: { maintainAspectRatio: false, plugins: { legend: { position: "bottom", labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: function (c) { return c.dataset.label + ": R$ " + fmt0.format(c.raw * 1000); } } } },
+          scales: { x: { stacked: true }, y: { stacked: true, beginAtZero: true, ticks: { callback: function (v) { return fmt0.format(v) + " mil"; } } } } } });
+    }
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("#cnPor [data-por]");
+    if (b) { cn.por = b.dataset.por; document.querySelectorAll("#cnPor .btn").forEach(function (x) { x.classList.toggle("active", x === b); }); cnCarregar(); }
+    b = e.target.closest("#cnPeriodo [data-periodo]");
+    if (b) { cn.periodo = b.dataset.periodo; document.querySelectorAll("#cnPeriodo .btn").forEach(function (x) { x.classList.toggle("active", x === b); }); cnCarregar(); }
+    b = e.target.closest("#cnVisao [data-visao]");
+    if (b) { cn.visao = b.dataset.visao; cnRender(); }
+  });
+
   function selecionar(mes) {
     estado.mes = mes;
     fetch("{{ url_for('faturamento_mes_json') }}?ano=" + ANO + "&mes=" + mes, { headers: { "X-Requested-With": "fetch" } })
       .then(function (r) { return r.json(); })
       .then(function (d) {
         estado.det = d; renderTabela(); renderFoco(); renderDetalhe();
+        $("cnBtnMes").textContent = "Mês em foco (" + FA.meses[mes - 1].label + ")"; if (cn.periodo === "mes") cnCarregar();
         try { history.replaceState(null, "", "?ano=" + ANO + "&mes=" + mes); } catch (e) {}
         if (window.innerWidth < 992) { $("fpPainel").scrollIntoView({ behavior: "smooth", block: "start" }); }
       });
@@ -237,7 +348,8 @@
   $("anoAnt").href = "?ano=" + (ANO - 1) + "&mes=" + estado.mes;
   $("anoProx").href = "?ano=" + (ANO + 1) + "&mes=" + estado.mes;
 
-  renderTabela(); renderFoco(); renderDetalhe();
+  renderTabela(); renderFoco(); renderDetalhe(); montarBacklog();
+  $("cnBtnMes").textContent = "Mês em foco (" + FA.meses[estado.mes - 1].label + ")"; cnCarregar();
 })();
 </script>
 {% endblock %}
