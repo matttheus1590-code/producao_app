@@ -89,14 +89,29 @@
     <div class="small mt-1" id="fpDif"></div>
 
     {% if pode_enviar %}
+    <div id="fpManualBox" class="mt-2">
+      <form method="post" action="{{ url_for('faturamento_realizado_valor') }}" class="d-flex gap-2 align-items-end flex-wrap" id="fpManualForm">
+        <input type="hidden" name="ano" value="{{ ano }}"><input type="hidden" name="mes" value="{{ mes }}" class="fp-mes-input">
+        <div>
+          <label class="form-label small fw-bold mb-1" id="fpManualRot">✏️ Faturamento realizado</label>
+          <div class="input-group input-group-sm" style="max-width:15rem"><span class="input-group-text">R$</span>
+            <input type="text" inputmode="decimal" class="form-control" name="valor" id="fpManualValor" placeholder="ex.: 1.250.000,00" autocomplete="off" required></div>
+        </div>
+        <button class="btn btn-success btn-sm" type="submit" id="fpManualBtn">Salvar</button>
+        <button class="btn btn-link btn-sm text-danger p-0" type="button" id="fpManualRemover" style="display:none">remover valor</button>
+      </form>
+      <form method="post" action="{{ url_for('faturamento_realizado_valor_remover') }}" id="fpFormRemoverManual" style="display:none">
+        <input type="hidden" name="ano" value="{{ ano }}"><input type="hidden" name="mes" value="{{ mes }}" class="fp-mes-input">
+      </form>
+    </div>
     <details class="mt-2" id="fpEnvio">
-      <summary class="small fw-bold" style="cursor:pointer" id="fpUpRot">📤 Incluir faturamento realizado do mês</summary>
+      <summary class="small text-muted" style="cursor:pointer" id="fpUpRot">📎 Anexar planilha do Fiscal (opcional)</summary>
       <form method="post" action="{{ url_for('faturamento_realizado_enviar') }}" enctype="multipart/form-data" class="d-flex gap-2 align-items-center flex-wrap mt-2">
         <input type="hidden" name="ano" value="{{ ano }}"><input type="hidden" name="mes" value="{{ mes }}" class="fp-mes-input">
         <input type="file" class="form-control form-control-sm" style="max-width:19rem" name="planilha" accept=".xlsx,.xlsm,.csv" required>
-        <button class="btn btn-success btn-sm" type="submit" id="fpUpBtn">Enviar</button>
+        <button class="btn btn-outline-secondary btn-sm" type="submit" id="fpUpBtn">Anexar</button>
       </form>
-      <div class="form-text">Planilha do Fiscal (Excel ou CSV) com todas as notas do mês. O faturamento realizado é o valor da planilha; as notas são conferidas com a operação (Nº NF e valor). Enviar de novo substitui a do mês.</div>
+      <div class="form-text">Serve para conferir as notas com a operação (Nº NF e valor) e ver o detalhe. <strong>O faturamento realizado é o valor digitado acima</strong>; sem ele, vale o total da planilha. Anexar de novo substitui a do mês.</div>
     </details>
     <div class="small mt-1" id="fpPlanilhaInfo"></div>
     <div id="fpColunasCard" class="border rounded p-2 mt-2" style="display:none">
@@ -177,6 +192,7 @@
   var PODE = {{ 'true' if pode_enviar else 'false' }};
   var fmt = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
   var fmt0 = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
+  var fmt2 = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   var fmtK = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 });
   function brlK(v) { return v === null || v === undefined ? "—" : fmtK.format(v); }
   function brl(v) { return v === null || v === undefined ? "—" : fmt.format(v); }
@@ -193,8 +209,10 @@
       var cls = (m.mes === estado.mes ? "ativo " : "") + (m.atual ? "atual" : "");
       var pct = m.pct === null ? '<span class="text-muted">—</span>' :
         '<span style="color:' + corPct(m.pct) + ';font-weight:700">' + m.pct.toFixed(0) + '%</span><div class="fp-mini"><div style="width:' + Math.min(m.pct, 100) + '%;background:' + corPct(m.pct) + '"></div></div>';
-      var real = m.realizado !== null ? n0(m.realizado) : (m.colunas_pendentes ? '<span title="escolher a coluna do valor">🔧</span>' :
-        (PODE && !m.futuro ? '<button type="button" class="btn btn-outline-success btn-sm py-0 px-1" style="font-size:.72rem" data-incluir="' + m.mes + '" title="Incluir a planilha do Fiscal deste mês">📤 incluir</button>' : '<span class="text-muted">—</span>'));
+      var lapis = PODE && !m.futuro ? ' <button type="button" class="btn btn-link p-0" style="font-size:.78rem;text-decoration:none" data-incluir="' + m.mes + '" title="Alterar o valor deste mês">✏️</button>' : "";
+      var real = m.realizado !== null ? n0(m.realizado) + lapis : (PODE && !m.futuro ?
+        '<button type="button" class="btn btn-outline-success btn-sm py-0 px-1" style="font-size:.72rem" data-incluir="' + m.mes + '" title="Digitar o total do faturamento realizado deste mês">✏️ incluir</button>' :
+        '<span class="text-muted">—</span>');
       return '<tr data-mes="' + m.mes + '" class="' + cls + '"><td class="fw-bold">' + m.label + '</td><td class="fp-num">' + (m.projetado ? n0(m.projetado) : '<span class="text-muted">—</span>') +
         '</td><td class="fp-num">' + real + '</td><td class="fp-num">' + pct + "</td></tr>";
     }).join("");
@@ -216,11 +234,15 @@
     if (vazio) {
       var pend = d.planilha && d.planilha.colunas_pendentes;
       $("fpReal").textContent = "—";
-      $("fpRealSub").textContent = pend ? "escolha a coluna do valor" : (m.futuro ? "só na virada do mês" : "incluído na virada do mês");
+      $("fpRealSub").textContent = pend ? "planilha anexada: escolha a coluna do valor" : (m.futuro ? "só na virada do mês" : (PODE ? "digite o total abaixo" : "incluído na virada do mês"));
       $("fpPct").textContent = "—"; $("fpPct").style.color = ""; $("fpBarra").style.width = "0"; $("fpDif").textContent = "";
     } else {
       $("fpReal").textContent = brlK(d.realizado);
-      $("fpRealSub").textContent = d.planilha.n_linhas + " nota(s) · " + d.planilha.arquivo;
+      if (d.origem === "manual") {
+        $("fpRealSub").textContent = "informado por " + d.manual.por + " em " + d.manual.em + (d.planilha_total !== null ? " · planilha anexada: " + brlK(d.planilha_total) : "");
+      } else {
+        $("fpRealSub").textContent = "total da planilha · " + d.planilha.n_linhas + " nota(s) · " + d.planilha.arquivo;
+      }
       var p = d.pct === null ? 0 : d.pct;
       $("fpPct").textContent = d.pct === null ? "—" : d.pct.toFixed(1).replace(".", ",") + "%";
       $("fpPct").style.color = corPct(d.pct);
@@ -228,10 +250,14 @@
       $("fpDif").innerHTML = d.diferenca >= 0 ? '<span class="fp-pos">▲ ' + brlK(d.diferenca) + " acima do projetado</span>" : '<span class="fp-neg">▼ ' + brlK(-d.diferenca) + " abaixo do projetado</span>";
     }
     document.querySelectorAll(".fp-mes-input").forEach(function (i) { i.value = estado.mes; });
-    if ($("fpUpRot")) {
-      $("fpUpRot").textContent = (d.planilha ? "📤 Substituir" : "📤 Incluir") + " faturamento realizado de " + NOMES[estado.mes - 1];
-      $("fpUpBtn").textContent = d.planilha ? "Substituir" : "Enviar";
-      $("fpEnvio").open = !d.planilha && !m.futuro;
+    if ($("fpManualForm")) {
+      $("fpManualBox").style.display = m.futuro ? "none" : "";
+      $("fpManualRot").textContent = "✏️ Faturamento realizado de " + NOMES[estado.mes - 1] + "/" + ANO;
+      $("fpManualValor").value = d.manual ? fmt2.format(d.manual.valor) : "";
+      $("fpManualBtn").textContent = d.manual ? "Atualizar" : "Salvar";
+      $("fpManualRemover").style.display = d.manual ? "" : "none";
+      $("fpUpRot").textContent = d.planilha ? "📎 Substituir a planilha do Fiscal anexada" : "📎 Anexar planilha do Fiscal (opcional)";
+      $("fpUpBtn").textContent = d.planilha ? "Substituir" : "Anexar";
     }
     renderPlanilha();
   }
@@ -286,7 +312,7 @@
       var cf = d.conferencia, temPl = d.planilha && !d.planilha.colunas_pendentes;
       var txt = "";
       if (temPl) {
-        txt = "<b>Faturamento realizado considerado: " + brlK(d.realizado) + "</b> (valor da planilha incluída).";
+        txt = "<b>Faturamento realizado considerado: " + brlK(d.realizado) + "</b> (" + (d.origem === "manual" ? "valor informado manualmente; a planilha soma " + brlK(d.planilha_total) + (d.manual.dif_planilha ? ", diferença de " + brlK(d.manual.dif_planilha) : "") : "total da planilha") + ").";
         if (cf) {
           var c = cf.contagem, ok = (c.confere || 0) + (c.ok_nf || 0);
           txt += "<br>Conferência com a operação (Nº NF e valor da NF): " + tag("fp-ok", "✅ " + ok + " conferem") + " " +
@@ -313,7 +339,7 @@
             (o.valor_op !== null && o.status === "valor_difere" ? "<div class='fp-sub'>operação " + brl(o.valor_op) + " · dif. " + brl(o.dif) + "</div>" : (o.detalhe ? "<div class='fp-sub'>" + esc(o.detalhe) + "</div>" : "")) + "</td>";
         } else if (cf) { celOp = "<td></td>"; }
         return "<tr><td>" + esc(r.nf) + "</td><td>" + esc(r.data) + "</td><td>" + esc(r.cliente) + "</td><td>" + esc(r.pedido) + (d.usa_pedido && r.no_plano === false ? " " + tag("fp-fora", "fora do projetado") : "") + "</td><td class='fp-num'>" + brl(r.valor) + "</td>" + celOp + "</tr>";
-      }).join("") : "<tr><td colspan='6' class='text-center text-muted py-3'>" + (d.planilha ? (soDiv ? "Nenhuma divergência." : "Nenhuma nota com esse filtro.") : "Faturamento realizado ainda não incluído neste mês.") + "</td></tr>";
+      }).join("") : "<tr><td colspan='6' class='text-center text-muted py-3'>" + (d.planilha ? (soDiv ? "Nenhuma divergência." : "Nenhuma nota com esse filtro.") : "Sem planilha anexada neste mês — o faturamento realizado é o valor digitado.") + "</td></tr>";
     }
   }
 
@@ -404,6 +430,24 @@
     if (b) { cn.visao = b.dataset.visao; cnRender(); }
   });
 
+  /* digitar o total direto na tabela do ano */
+  function editarInline(btn) {
+    var mes = parseInt(btn.dataset.incluir, 10), td = btn.closest("td"), atual = FA.meses[mes - 1].realizado;
+    td.innerHTML = '<div class="d-flex gap-1 justify-content-end align-items-center"><input type="text" inputmode="decimal" class="form-control form-control-sm text-end" style="width:7.6rem" id="fpInline" placeholder="0,00" autocomplete="off" value="' + (atual !== null ? fmt2.format(atual) : "") + '">' +
+      '<button type="button" class="btn btn-success btn-sm py-0 px-2" id="fpInlineOk" title="Salvar">✔</button><button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" id="fpInlineNo" title="Cancelar">✖</button></div>';
+    var inp = $("fpInline"); inp.focus(); inp.select();
+    function salvar() {
+      var fd = new FormData(); fd.append("ano", ANO); fd.append("mes", mes); fd.append("valor", inp.value);
+      fetch("{{ url_for('faturamento_realizado_valor') }}", { method: "POST", body: fd, headers: { "X-Requested-With": "fetch" } })
+        .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+        .then(function (x) { if (x.ok) { location.href = "?ano=" + ANO + "&mes=" + mes; } else { inp.classList.add("is-invalid"); inp.title = x.j.mensagem; inp.focus(); } })
+        .catch(function () { inp.classList.add("is-invalid"); });
+    }
+    $("fpInlineOk").onclick = salvar; $("fpInlineNo").onclick = renderTabela;
+    inp.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); salvar(); } if (e.key === "Escape") renderTabela(); });
+    inp.addEventListener("click", function (e) { e.stopPropagation(); });
+  }
+
   function selecionar(mes, abrirEnvio) {
     estado.mes = mes;
     fetch("{{ url_for('faturamento_mes_json') }}?ano=" + ANO + "&mes=" + mes, { headers: { "X-Requested-With": "fetch" } })
@@ -419,13 +463,14 @@
 
   document.addEventListener("click", function (e) {
     var inc = e.target.closest("#fpTabela [data-incluir]");
-    if (inc) { e.stopPropagation(); selecionar(parseInt(inc.dataset.incluir, 10), true); return; }
+    if (inc) { e.stopPropagation(); editarInline(inc); return; }
     var el = e.target.closest("#fpTabela [data-mes]");
     if (el) selecionar(parseInt(el.dataset.mes, 10));
     var ab = e.target.closest("#fpAbas [data-aba]");
     if (ab) { estado.aba = ab.dataset.aba; renderDetalhe(); }
   });
   $("fpBusca").addEventListener("input", renderDetalhe);
+  if ($("fpManualRemover")) $("fpManualRemover").onclick = function () { if (confirm("Remover o valor informado deste mês?")) $("fpFormRemoverManual").submit(); };
   $("fpSoDiv").addEventListener("change", renderDetalhe);
   $("anoAnt").href = "?ano=" + (ANO - 1) + "&mes=" + estado.mes;
   $("anoProx").href = "?ano=" + (ANO + 1) + "&mes=" + estado.mes;

@@ -33,6 +33,7 @@ from models import (
     AutorizacaoFaturamento,
     AutorizacaoVolume,
     FaturamentoRealizadoLinha,
+    FaturamentoRealizadoManual,
     FaturamentoRealizadoMes,
     Apontamento,
     ApontamentoEvento,
@@ -11944,18 +11945,26 @@ def _faturamento_projetado_x_realizado(ano, hoje=None):
     Devolve os 12 meses do ano + o resumo do acumulado dos meses que já têm realizado."""
     hoje = hoje or date.today()
     enviados = {r.mes: r for r in FaturamentoRealizadoMes.query.filter_by(ano=ano).all()}
+    manuais = {r.mes: r for r in FaturamentoRealizadoManual.query.filter_by(ano=ano).all()}
     meses, resumos = [], {}
     for m in range(1, 13):
         r = _resumo_mes_pcp(ano, m)
         resumos[m] = r
         env = enviados.get(m)
-        realizado = None if (env is None or env.colunas_pendentes) else round(env.total, 2)
+        man = manuais.get(m)
+        # o valor digitado à mão vale sempre; sem ele, vale o total da planilha (se as colunas estão resolvidas)
+        if man is not None:
+            realizado, origem = round(man.valor, 2), "manual"
+        elif env is not None and not env.colunas_pendentes:
+            realizado, origem = round(env.total, 2), "planilha"
+        else:
+            realizado, origem = None, None
         proj = r["valor_total"]
         pos = (ano, m) <=(hoje.year, hoje.month)
         meses.append({
             "mes": m, "label": MESES_PT[m - 1], "label_ext": MESES_PT_EXTENSO[m - 1],
             "projetado": proj, "pedidos": r["pedidos_total"],
-            "realizado": realizado,
+            "realizado": realizado, "origem": origem,
             "diferenca": None if realizado is None else round(realizado - proj, 2),
             "pct": None if realizado is None or not proj else round(100 * realizado / proj, 1),
             "tem_planilha": env is not None,
@@ -11963,7 +11972,7 @@ def _faturamento_projetado_x_realizado(ano, hoje=None):
             "atual": (ano, m) == (hoje.year, hoje.month),
             "passado": (ano, m) < (hoje.year, hoje.month),
             "futuro": not pos,
-            "aguardando": (ano, m) < (hoje.year, hoje.month) and env is None and proj > 0,
+            "aguardando": (ano, m) < (hoje.year, hoje.month) and env is None and man is None and proj > 0,
         })
     com = [x for x in meses if x["realizado"] is not None]
     proj_com = round(sum(x["projetado"] for x in com), 2)
@@ -12110,12 +12119,21 @@ def _faturamento_detalhe_mes(ano, mes, resumo=None):
         if fora_mes and linhas:
             meta["avisos"].append(f"{fora_mes} de {len(linhas)} notas têm data fora de {MESES_PT_EXTENSO[mes - 1]}/{ano} — confira se a planilha é do mês certo.")
     proj_total = resumo["valor_total"]
-    real_total = None if env is None or env.colunas_pendentes else round(env.total, 2)
+    man = FaturamentoRealizadoManual.query.filter_by(ano=ano, mes=mes).first()
+    total_planilha = None if env is None or env.colunas_pendentes else round(env.total, 2)
+    if man is not None:
+        real_total, origem = round(man.valor, 2), "manual"
+    else:
+        real_total, origem = total_planilha, ("planilha" if total_planilha is not None else None)
+    manual = None if man is None else {
+        "valor": round(man.valor, 2), "por": man.atualizado_por or "",
+        "em": man.atualizado_em.strftime("%d/%m/%Y %H:%M") if man.atualizado_em else "",
+        "dif_planilha": None if total_planilha is None else round(man.valor - total_planilha, 2)}
     return {
         "ano": ano, "mes": mes, "label": f"{MESES_PT_EXTENSO[mes - 1]}/{ano}",
         "projetado": proj_total, "n_pedidos": resumo["pedidos_total"],
         "liberado_pcp": resumo["valor_finalizado"], "em_aberto_pcp": resumo["valor_em_aberto"],
-        "realizado": real_total,
+        "realizado": real_total, "origem": origem, "manual": manual, "planilha_total": total_planilha,
         "diferenca": None if real_total is None else round(real_total - proj_total, 2),
         "pct": None if real_total is None or not proj_total else round(100 * real_total / proj_total, 1),
         "projetados": projetados, "realizados": realizados, "usa_pedido": usa_pedido,
@@ -25054,6 +25072,41 @@ def register_routes(app):
         periodo = request.args.get("periodo", "mes")
         return jsonify(_projetado_por_cenario(_meses_do_periodo(periodo, ano, mes), request.args.get("por", "frete")))
 
+    def _resp_faturamento(ok, msg, ano, mes):
+        """Responde ao formulário (redireciona com aviso) ou ao fetch da tabela (JSON)."""
+        if request.headers.get("X-Requested-With") == "fetch":
+            if ok:
+                flash(msg, "success")
+            return jsonify({"ok": ok, "mensagem": msg}), (200 if ok else 400)
+        flash(msg, "success" if ok else "danger")
+        return redirect(url_for("faturamento", ano=ano, mes=mes))
+
+    @app.route("/faturamento/realizado/valor", methods=["POST"])
+    @requer_role("ADMIN", "PCP")
+    def faturamento_realizado_valor():
+        """Inclui à mão o total do faturamento realizado do mês (é este o valor considerado)."""
+        ano, mes = _ano_mes_args()
+        valor = fatreal.num_br(request.form.get("valor"))
+        if valor is None or valor < 0 or valor > 1e10:
+            return _resp_faturamento(False, "Digite o total do faturamento realizado (ex.: 1.250.000,00).", ano, mes)
+        reg = FaturamentoRealizadoManual.query.filter_by(ano=ano, mes=mes).first()
+        if reg is None:
+            reg = FaturamentoRealizadoManual(ano=ano, mes=mes)
+            db.session.add(reg)
+        reg.valor, reg.atualizado_em, reg.atualizado_por = round(valor, 2), datetime.utcnow(), current_user.nome
+        db.session.commit()
+        return _resp_faturamento(True, f"Faturamento realizado de {MESES_PT_EXTENSO[mes - 1]}/{ano}: {_moeda_brl_py(reg.valor)}.", ano, mes)
+
+    @app.route("/faturamento/realizado/valor/remover", methods=["POST"])
+    @requer_role("ADMIN", "PCP")
+    def faturamento_realizado_valor_remover():
+        ano, mes = _ano_mes_args()
+        reg = FaturamentoRealizadoManual.query.filter_by(ano=ano, mes=mes).first()
+        if reg is not None:
+            db.session.delete(reg)
+            db.session.commit()
+        return _resp_faturamento(True, f"Valor informado de {MESES_PT_EXTENSO[mes - 1]}/{ano} removido.", ano, mes)
+
     @app.route("/faturamento/realizado", methods=["POST"])
     @requer_role("ADMIN", "PCP")
     def faturamento_realizado_enviar():
@@ -25069,8 +25122,11 @@ def register_routes(app):
         elif reg.colunas_pendentes:
             flash("Recebi a planilha, mas não achei a coluna do valor. Escolha abaixo qual coluna é o valor da nota.", "warning")
         else:
-            msg = f"Planilha de {MESES_PT_EXTENSO[mes - 1]}/{ano} recebida: {reg.n_linhas} notas, total {_moeda_brl_py(reg.total)} (esse é o faturamento realizado do mês)."
-            conf = _faturamento_detalhe_mes(ano, mes).get("conferencia")
+            msg = f"Planilha de {MESES_PT_EXTENSO[mes - 1]}/{ano} recebida: {reg.n_linhas} notas, total {_moeda_brl_py(reg.total)}."
+            det = _faturamento_detalhe_mes(ano, mes)
+            msg += (" O faturamento realizado considerado continua sendo o valor informado manualmente." if det.get("manual")
+                    else " Sem valor informado manualmente, o total da planilha vale como faturamento realizado.")
+            conf = det.get("conferencia")
             if conf:
                 c = conf["contagem"]
                 ok = c.get("confere", 0) + c.get("ok_nf", 0)

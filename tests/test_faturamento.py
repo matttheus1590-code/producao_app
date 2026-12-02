@@ -211,3 +211,58 @@ def test_conferencia_da_planilha_com_a_operacao(app, plano):
     op = [x for x in d["realizados"] if x["nf"] == "8100"][0]["op"]
     assert op["status"] == "valor_difere" and op["valor_op"] == 2500.0 and op["dif"] == 500.0
     assert d["realizado"] == 4000.5
+
+
+def test_valor_digitado_a_mao_vale_como_realizado(app, plano):
+    from models import FaturamentoRealizadoManual
+    with app.app_context():
+        for r in FaturamentoRealizadoManual.query.filter_by(ano=2026, mes=12).all():
+            db.session.delete(r)
+        db.session.commit()
+    c = app.test_client()
+    entrar(c, "t_pcp")
+    # valor em formato brasileiro, sem planilha nenhuma
+    r = _post(c, "/faturamento/realizado/valor", ano="2026", mes="12", valor="R$ 8.500,00")
+    assert r.status_code == 302
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    assert d["realizado"] == 8500.0 and d["origem"] == "manual" and d["planilha"] is None
+    assert d["pct"] == 85.0 and d["diferenca"] == -1500.0 and d["manual"]["por"]
+    # aparece na tabela do ano e no Excel
+    import app as A
+    with app.app_context():
+        assert A._faturamento_projetado_x_realizado(2026)["meses"][11]["realizado"] == 8500.0
+    # corrigir o valor substitui (não duplica)
+    _post(c, "/faturamento/realizado/valor", ano="2026", mes="12", valor="9000")
+    assert c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()["realizado"] == 9000.0
+    # com planilha anexada, o valor digitado continua valendo; a diferença para a planilha é informada
+    _post(c, "/faturamento/realizado", ano="2026", mes="12", planilha=(io.BytesIO(CSV_FISCAL), "dez.csv"))
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    assert d["realizado"] == 9000.0 and d["origem"] == "manual" and d["planilha_total"] == 4000.5 and d["manual"]["dif_planilha"] == 4999.5
+    # remover o valor digitado devolve o total da planilha
+    _post(c, "/faturamento/realizado/valor/remover", ano="2026", mes="12")
+    d = c.get("/faturamento/mes.json?ano=2026&mes=12").get_json()
+    assert d["realizado"] == 4000.5 and d["origem"] == "planilha" and d["manual"] is None
+
+
+def test_valor_manual_via_fetch_e_validacoes(app, plano):
+    c = app.test_client()
+    entrar(c, "t_pcp")
+    t = token_do_html(c.get("/").get_data(as_text=True))
+    h = {"X-Requested-With": "fetch", "X-CSRF-Token": t}
+    r = c.post("/faturamento/realizado/valor", data={"ano": "2026", "mes": "11", "valor": "abc"}, headers=h)
+    assert r.status_code == 400 and r.get_json()["ok"] is False
+    r = c.post("/faturamento/realizado/valor", data={"ano": "2026", "mes": "11", "valor": "1.234.567,89"}, headers=h)
+    assert r.status_code == 200 and r.get_json()["ok"] is True
+    assert c.get("/faturamento/mes.json?ano=2026&mes=11").get_json()["realizado"] == 1234567.89
+    # quem não é ADMIN/PCP não grava
+    c2 = app.test_client()
+    entrar(c2, "t_gestao")
+    t2 = token_do_html(c2.get("/").get_data(as_text=True))
+    r = c2.post("/faturamento/realizado/valor", data={"ano": "2026", "mes": "10", "valor": "1"}, headers={"X-CSRF-Token": t2})
+    assert r.status_code in (400, 403)
+    from models import FaturamentoRealizadoManual
+    with app.app_context():
+        assert FaturamentoRealizadoManual.query.filter_by(ano=2026, mes=10).count() == 0
+        for r in FaturamentoRealizadoManual.query.filter_by(ano=2026, mes=11).all():
+            db.session.delete(r)
+        db.session.commit()

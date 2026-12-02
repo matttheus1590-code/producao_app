@@ -2676,3 +2676,19 @@ class FaturamentoRealizadoLinha(db.Model):
     cliente = db.Column(db.String(200), nullable=True)
     pedido = db.Column(db.String(60), nullable=True)
     valor = db.Column(db.Float, nullable=False, default=0.0)
+
+
+class FaturamentoRealizadoManual(db.Model):
+    """Faturamento REALIZADO do mês digitado à mão (Bruno, 02/12/2026: "vou incluir manualmente o total do
+    faturamento"). É o valor considerado no realizado; a planilha do Fiscal (FaturamentoRealizadoMes) passa a
+    ser opcional e só serve para conferir as notas com a operação. Um por (ano, mês)."""
+
+    __tablename__ = "faturamento_realizado_manual"
+    __table_args__ = (db.UniqueConstraint("ano", "mes", name="uq_fat_manual_ano_mes"),)
+
+    id = db.Column(db.Integer, primary_key=True)
+    ano = db.Column(db.Integer, nullable=False, index=True)
+    mes = db.Column(db.Integer, nullable=False)
+    valor = db.Column(db.Float, nullable=False, default=0.0)
+    atualizado_em = db.Column(db.DateTime, default=datetime.utcnow)
+    atualizado_por = db.Column(db.String(120), nullable=True)
