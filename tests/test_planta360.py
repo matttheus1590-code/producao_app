@@ -80,35 +80,47 @@ def test_item_atrasado_muda_o_status_da_area(app):
         assert sil["atrasados"] >= 1
 
 
-def test_estacao_mostra_em_producao_e_fila_com_pedido_e_quantidade(app):
+def test_estacao_lista_todos_os_itens_com_cliente_e_datas(app):
+    from datetime import date, timedelta
     from models import ItemPedido, Pedido, db
     import app as appmod
     with app.app_context():
-        p = Pedido(pedido_venda="PV360A", cliente="CLIENTE X")
+        p = Pedido(pedido_venda="PV360A", cliente="CLIENTE X", data_cliente=date(2027, 1, 20))
         db.session.add(p)
-        p.itens.append(ItemPedido(descricao_produto="PIG 10 POL", quantidade=12, estacao="ESPUMAGEM", status_producao="PENDENTE"))
+        p.itens.append(ItemPedido(descricao_produto="PIG 10 POL", quantidade=12, estacao="ESPUMAGEM", status_producao="PENDENTE",
+                                  liberacao_prevista=date.today() - timedelta(days=3)))
         p.itens.append(ItemPedido(descricao_produto="PIG 12 POL", quantidade=5, estacao="ESPUMAGEM", status_producao="EM PRODUÇÃO"))
+        for i in range(30):   # sem limite: os 30 aparecem
+            p.itens.append(ItemPedido(descricao_produto=f"ITEM {i}", quantidade=1, estacao="ESPUMAGEM", status_producao="PENDENTE"))
         db.session.commit()
         with app.test_request_context("/"):
             d = appmod._planta360_dados(forcar=True)
         esp = next(a for a in d["areas"] if a["id"] == "espumagem")
         por_titulo = {b["titulo"]: b for b in esp["blocos"]}
         assert set(por_titulo) == {"Em produção", "Na fila"}
-        fila = por_titulo["Na fila"]
-        assert any("PV360A" in l["rot"] and l["valor"] == "12 un" for l in fila["linhas"])
-        assert "un" in fila["resumo"] and "pedido" in fila["resumo"]
-        prod = por_titulo["Em produção"]
-        assert any("PV360A" in l["rot"] and l["valor"] == "5 un" for l in prod["linhas"])
+        assert [c["t"] for c in por_titulo["Na fila"]["cols"]] == ["PV", "Cliente", "Produto", "Qtd", "Liberação PCP", "Entrega cliente"]
+        fila = por_titulo["Na fila"]["rows"]
+        assert len(fila) >= 31
+        primeira = fila[0]                                    # atrasado vem primeiro
+        assert primeira["a"] is True and primeira["c"][0] == "PV360A" and primeira["c"][1] == "CLIENTE X"
+        assert primeira["c"][3] == "12" and primeira["c"][5] == "20/01/27"
+        assert any(r["c"][2] == "PIG 12 POL" and r["c"][3] == "5" for r in por_titulo["Em produção"]["rows"])
 
 
-def test_pcp_mostra_semana_atual_proxima_mes_e_backlog(app):
+def test_expedicao_qualidade_pd_e_pcp_trazem_detalhes(app):
     c = app.test_client(); entrar(c, "t_admin")
     d = c.get("/planta-360/status.json?forcar=1").get_json()
-    pcp = next(a for a in d["areas"] if a["id"] == "pcp")
+    por_id = {a["id"]: a for a in d["areas"]}
+    for id_ in ("expedicao", "qualidade", "pd"):
+        assert por_id[id_]["blocos"] and por_id[id_]["blocos"][0]["cols"], id_
+    pcp = por_id["pcp"]
     titulos = [b["titulo"] for b in pcp["blocos"]]
     assert any(t.startswith("Semana atual") for t in titulos)
     assert any(t.startswith("Próxima semana") for t in titulos)
     assert any(t.startswith("Projeção do mês") for t in titulos)
     assert any(t.startswith("Backlog do próximo mês") for t in titulos)
+    sem = next(b for b in pcp["blocos"] if b["titulo"].startswith("Semana atual"))
+    assert [c["t"] for c in sem["cols"]][:2] == ["PV", "Cliente"]
     for b in pcp["blocos"]:
-        assert b["linhas"]
+        if b["titulo"].startswith(("Projeção do mês", "Backlog")):
+            assert b["linhas"]          # resumo do mês e do backlog sempre aparecem

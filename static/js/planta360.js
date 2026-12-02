@@ -26,26 +26,70 @@ function aplicarDados(d) {
   if (sd) { sd.style.display = c.sem_dados ? "" : "none"; document.getElementById("p360CntSemDados").textContent = c.sem_dados || 0; }
   document.getElementById("p360Atualizado").textContent = "Atualizado às " + (d.atualizado_em || "").split(" ").pop();
   renderLista();
+  const tp = document.getElementById("p360Tip"); if (tp) tp.dataset.chave = "";   // dados novos: remonta o pop-up
   if (cena.pronta) atualizarCena();
 }
 function esc(t) { return String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function metricasHtml(a) {
   return (a.metricas || []).map(m => `<li class="${m.alerta ? "alerta" : ""}"><span>${esc(m.rot)}</span><b>${esc(m.valor)}</b></li>`).join("");
 }
-/* blocos = detalhes por seção (estações: em produção / na fila com PV e quantidade; PCP: semana, mês e backlog) */
-function blocosHtml(a) {
-  return (a.blocos || []).map(b => `<div class="p360-bloco"><div class="p360-bloco-t">${esc(b.titulo)}</div>` +
-    (b.resumo ? `<div class="p360-bloco-r">${esc(b.resumo)}</div>` : "") +
-    `<ul class="p360-met">${(b.linhas || []).map(l => `<li class="${l.alerta ? "alerta" : ""}"><span class="p360-rot" title="${esc(l.rot)}">${esc(l.rot)}</span><b>${esc(l.valor)}</b></li>`).join("")}` +
-    (b.linhas && !b.linhas.length ? `<li class="p360-vazio"><span>Nada por aqui agora</span></li>` : "") + `</ul>` +
-    (b.mais ? `<div class="p360-mais">+ ${b.mais} ${b.mais === 1 ? "item" : "itens"} (abrir o módulo para ver todos)</div>` : "") + `</div>`).join("");
+/* blocos = detalhes por seção. Cada bloco pode ter `linhas` (rótulo/valor) e/ou uma tabela (`cols` + `rows`) com TODOS os itens da área.
+   No pop-up de passar o mouse, as tabelas se dividem em colunas e a janela se ajusta (zoom) para caber TODAS as linhas na tela. */
+const ROW_H = 21, BLOCO_H = 58, LIN_H = 22, GAP = 14, TIP_EXTRA = 96;
+const larguraTabela = b => b.cols.reduce((t, c) => t + c.w, 0);
+function tabelaHtml(b, linhas) {
+  return `<table class="p360-t" style="width:${larguraTabela(b)}px"><colgroup>${b.cols.map(c => `<col style="width:${c.w}px">`).join("")}</colgroup>` +
+    `<thead><tr>${b.cols.map(c => `<th class="${c.n ? "n" : ""}">${esc(c.t)}</th>`).join("")}</tr></thead><tbody>` +
+    linhas.map(r => `<tr class="${r.a ? "alerta" : ""}">${r.c.map((v, i) => `<td class="${b.cols[i].n ? "n" : ""}" title="${esc(v)}">${esc(v)}</td>`).join("")}</tr>`).join("") + `</tbody></table>`;
 }
-function detalhesHtml(a) {
-  if (a.blocos && a.blocos.length) {
-    const alertas = (a.metricas || []).filter(m => m.alerta);
-    return blocosHtml(a) + (alertas.length ? `<ul class="p360-met p360-alertas">${alertas.map(m => `<li class="alerta"><span>${esc(m.rot)}</span><b>${esc(m.valor)}</b></li>`).join("")}</ul>` : "");
+function blocoHtml(b, maxRows) {
+  const rows = b.rows || [], temTab = b.cols && b.cols.length;
+  let corpo = "";
+  if (temTab) {
+    if (!rows.length) corpo = `<div class="p360-vazio">Nenhum item agora</div>`;
+    else if (!maxRows) corpo = `<div class="p360-scrollx">${tabelaHtml(b, rows)}</div>`;
+    else { const partes = []; for (let i = 0; i < rows.length; i += maxRows) partes.push(rows.slice(i, i + maxRows)); corpo = `<div class="p360-chunks">${partes.map(pt => tabelaHtml(b, pt)).join("")}</div>`; }
   }
+  const lin = (b.linhas || []).length ? `<ul class="p360-met">${b.linhas.map(l => `<li class="${l.alerta ? "alerta" : ""}"><span class="p360-rot" title="${esc(l.rot)}">${esc(l.rot)}</span><b>${esc(l.valor)}</b></li>`).join("")}</ul>` : "";
+  return `<div class="p360-bloco ${temTab ? "" : "p360-bloco-lin"}"><div class="p360-bloco-t">${esc(b.titulo)}</div>` +
+    (b.resumo ? `<div class="p360-bloco-r">${esc(b.resumo)}</div>` : "") + corpo + lin + `</div>`;
+}
+function alertasHtml(a) {
+  const al = (a.metricas || []).filter(m => m.alerta);
+  return al.length ? `<ul class="p360-met p360-alertas">${al.map(m => `<li class="alerta"><span>${esc(m.rot)}</span><b>${esc(m.valor)}</b></li>`).join("")}</ul>` : "";
+}
+/* empilhado (lista e toque): sem cortes, com rolagem lateral na tabela se precisar */
+function detalhesHtml(a) {
+  if (a.blocos && a.blocos.length) return a.blocos.map(b => blocoHtml(b, 0)).join("") + alertasHtml(a);
   return `<ul class="p360-met">${metricasHtml(a)}</ul>`;
+}
+/* ajuste da janela do mouse: acha o maior zoom em que TODAS as linhas cabem no palco (dividindo em colunas e quebrando em linhas de blocos) */
+function planejar(blocos, W, H) {
+  const nMax = Math.max(1, ...blocos.map(b => (b.rows || []).length));
+  for (let z = 1; z >= 0.55; z -= 0.05) {
+    const aw = (W - 24) / z, ah = (H - TIP_EXTRA) / z;
+    for (let mr = Math.max(nMax, 6); mr >= 6; mr = mr > 40 ? mr - 4 : mr - 1) {
+      const med = blocos.map(b => {
+        const n = (b.rows || []).length, tab = b.cols && b.cols.length;
+        if (!tab) return { w: 290, h: BLOCO_H - 14 + (b.linhas || []).length * LIN_H };
+        const ch = Math.max(1, Math.ceil(n / mr));
+        return { w: ch * larguraTabela(b) + (ch - 1) * 10, h: BLOCO_H + Math.min(Math.max(n, 1), mr) * ROW_H + (b.linhas || []).length * LIN_H };
+      });
+      if (med.some(m => m.w > aw)) continue;
+      const linhas = []; let atual = [], wl = 0;
+      med.forEach((m, i) => { if (atual.length && wl + GAP + m.w > aw) { linhas.push(atual); atual = []; wl = 0; } wl += (atual.length ? GAP : 0) + m.w; atual.push(i); });
+      if (atual.length) linhas.push(atual);
+      const hTot = linhas.reduce((t, l) => t + Math.max(...l.map(i => med[i].h)), 0) + (linhas.length - 1) * GAP;
+      if (hTot <= ah) return { z, mr, linhas, w: Math.max(...linhas.map(l => l.reduce((t, i) => t + med[i].w, 0) + (l.length - 1) * GAP)) };
+    }
+  }
+  const mr = Math.max(6, Math.floor((H / 0.55 - TIP_EXTRA - BLOCO_H) / ROW_H));
+  return { z: 0.55, mr, linhas: blocos.map((_, i) => [i]), w: null };
+}
+function janelaMouse(a) {
+  const plano = planejar(a.blocos, stage.clientWidth - 16, stage.clientHeight - 16);
+  const html = plano.linhas.map(l => `<div class="p360-linha-blocos">${l.map(i => blocoHtml(a.blocos[i], plano.mr)).join("")}</div>`).join("");
+  return { html: html + alertasHtml(a), plano };
 }
 function renderLista() {
   const box = document.getElementById("p360Lista");
@@ -404,18 +448,29 @@ const tip = document.getElementById("p360Tip");
 function mostrarTip(id, x, y, fixo) {
   const a = ESTADO.dados[id]; const L = LAYOUT[id];
   const nome = a ? a.rotulo : (L ? L.curto : id), st = a ? a.status : "sem_dados";
-  tip.innerHTML = `<div class="p360-tip-h"><b>${esc(nome)}</b><span class="p360-badge" style="background:${CSS_STATUS[st]}">${L && L.placeholder ? "A estruturar" : ROT_STATUS[st]}</span></div>` +
-    (a && ((a.metricas && a.metricas.length) || (a.blocos && a.blocos.length)) ? detalhesHtml(a) : `<div class="p360-tip-vazio">${L && L.placeholder ? "Área ainda a estruturar no sistema. Aqui entrará o almoxarifado." : "Sem dados disponíveis agora."}</div>`) +
-    (fixo && a ? `<a class="btn btn-primary btn-sm w-100 mt-2" href="${esc(a.url)}">${esc(a.url_texto)} →</a><button type="button" class="btn btn-link btn-sm w-100" id="p360TipFechar">fechar</button>` : (a ? `<div class="p360-tip-f">Clique para abrir · ${esc(a.url_texto)}</div>` : ""));
-  tip.classList.add("on"); tip.classList.toggle("fixo", !!fixo); tip.classList.toggle("largo", !!(a && a.blocos && a.blocos.length));
+  const comBlocos = !!(a && a.blocos && a.blocos.length), chave = id + (fixo ? "!" : "") + "|" + stage.clientWidth + "x" + stage.clientHeight;
+  if (tip.dataset.chave !== chave) {                // só remonta quando muda a área (mexer o mouse apenas reposiciona)
+    tip.dataset.chave = chave;
+    let miolo, plano = null;
+    if (!a || !(comBlocos || (a.metricas && a.metricas.length))) miolo = `<div class="p360-tip-vazio">${L && L.placeholder ? "Área ainda a estruturar no sistema. Aqui entrará o almoxarifado." : "Sem dados disponíveis agora."}</div>`;
+    else if (comBlocos && !fixo) { const j = janelaMouse(a); miolo = j.html; plano = j.plano; }
+    else miolo = detalhesHtml(a);
+    tip.innerHTML = `<div class="p360-tip-h"><b>${esc(nome)}</b><span class="p360-badge" style="background:${CSS_STATUS[st]}">${L && L.placeholder ? "A estruturar" : ROT_STATUS[st]}</span></div>` +
+      (fixo && a ? `<div class="p360-tip-acoes"><a class="btn btn-primary btn-sm" href="${esc(a.url)}">${esc(a.url_texto)} →</a><button type="button" class="btn btn-outline-secondary btn-sm" id="p360TipFechar">Fechar</button></div>` : "") +
+      `<div class="p360-tip-corpo">${miolo}</div>` +
+      (!fixo && a ? `<div class="p360-tip-f">Clique para abrir · ${esc(a.url_texto)}</div>` : "");
+    tip.classList.add("on"); tip.classList.toggle("fixo", !!fixo); tip.classList.toggle("largo", comBlocos);
+    tip.style.zoom = plano ? plano.z : ""; tip.style.width = plano && plano.w ? Math.ceil(plano.w + 26) + "px" : "";
+    const f = document.getElementById("p360TipFechar"); if (f) f.onclick = () => { ESTADO.fixo = null; esconderTip(); };
+  }
+  tip.classList.add("on");
   if (!fixo) {
-    const r = stage.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
-    tip.style.left = Math.max(8, Math.min(r.width - w - 8, x - r.left + 16)) + "px";
-    tip.style.top = Math.max(8, Math.min(r.height - h - 8, y - r.top + 16)) + "px";
+    const r = stage.getBoundingClientRect(), t = tip.getBoundingClientRect(), w = t.width, h = t.height;
+    tip.style.left = Math.max(8, Math.min(r.width - w - 8, x - r.left + 16)) / (parseFloat(tip.style.zoom) || 1) + "px";
+    tip.style.top = Math.max(8, Math.min(r.height - h - 8, y - r.top + 16)) / (parseFloat(tip.style.zoom) || 1) + "px";
   } else { tip.style.left = ""; tip.style.top = ""; }
-  const f = document.getElementById("p360TipFechar"); if (f) f.onclick = () => { ESTADO.fixo = null; esconderTip(); };
 }
-function esconderTip() { tip.classList.remove("on", "fixo"); }
+function esconderTip() { tip.classList.remove("on", "fixo"); tip.dataset.chave = ""; }
 const _v = new THREE.Vector3();
 function atualizarRotulos() {
   if (!cena.pronta) return;
