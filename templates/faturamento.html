@@ -60,6 +60,17 @@
       <thead><tr><th>Mês <span class="text-muted fw-normal small">(R$)</span></th><th class="fp-num lh-sm">Faturamento<br>projetado</th><th class="fp-num lh-sm">Faturamento<br>realizado</th><th class="fp-num">%</th></tr></thead>
       <tbody></tbody><tfoot></tfoot>
     </table></div>
+    <div class="px-2 pt-3">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-1 mb-1">
+        <div class="fp-sec">📈 Evolução {{ ano }}: projetado × realizado</div>
+        <div class="btn-group btn-group-sm" role="group" id="evModo">
+          <button type="button" class="btn btn-outline-secondary active" data-modo="mes">Mês a mês</button>
+          <button type="button" class="btn btn-outline-secondary" data-modo="acum">Acumulado</button>
+        </div>
+      </div>
+      <div style="height:230px"><canvas id="evGrafico"></canvas></div>
+      <div class="fp-sub mt-1">Clique numa barra ou ponto para abrir o mês. O realizado aparece à medida que você inclui as planilhas.</div>
+    </div>
   </div></div></div>
 
   <div class="col-lg-7 order-1 order-lg-2" id="fpPainel"><div class="card h-100"><div class="card-body">
@@ -306,6 +317,34 @@
     }
   }
 
+  /* ---- Evolução do ano: projetado x realizado ---- */
+  var ev = { modo: "mes", graf: null };
+  function evRender() {
+    var labels = FA.meses.map(function (m) { return m.label; }), proj, real, cum = 0, cumR = 0;
+    if (ev.modo === "acum") {
+      proj = FA.meses.map(function (m) { cum += m.projetado || 0; return Math.round(cum / 1000); });
+      real = FA.meses.map(function (m) { if (m.realizado === null) return null; cumR += m.realizado; return Math.round(cumR / 1000); });
+    } else {
+      proj = FA.meses.map(function (m) { return Math.round((m.projetado || 0) / 1000); });
+      real = FA.meses.map(function (m) { return m.realizado === null ? null : Math.round(m.realizado / 1000); });
+    }
+    var linha = ev.modo === "acum";
+    var ds = [
+      { label: "Faturamento projetado", data: proj, backgroundColor: "#9ec5fe", borderColor: "#3d7de8", borderWidth: linha ? 3 : 0, tension: .25, pointRadius: linha ? 3 : 0, fill: false },
+      { label: "Faturamento realizado", data: real, backgroundColor: "#2f9e75", borderColor: "#2f9e75", borderWidth: linha ? 3 : 0, tension: .25, pointRadius: linha ? 4 : 0, spanGaps: true, fill: false }
+    ];
+    if (ev.graf) ev.graf.destroy();
+    ev.graf = new Chart($("evGrafico"), { type: linha ? "line" : "bar", data: { labels: labels, datasets: ds },
+      options: { maintainAspectRatio: false, interaction: { mode: "index", intersect: false },
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 12 } }, tooltip: { callbacks: { label: function (c) { return c.dataset.label + ": " + (c.raw === null ? "—" : "R$ " + fmt0.format(c.raw * 1000)); } } } },
+        scales: { y: { beginAtZero: true, ticks: { callback: function (v) { return fmt0.format(v) + " mil"; } } } },
+        onClick: function (e, els) { if (els.length) selecionar(els[0].index + 1); } } });
+  }
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest("#evModo [data-modo]");
+    if (b) { ev.modo = b.dataset.modo; document.querySelectorAll("#evModo .btn").forEach(function (x) { x.classList.toggle("active", x === b); }); evRender(); }
+  });
+
   /* ---- Quadrante 1: backlog dos próximos 6 meses ---- */
   function montarBacklog() {
     $("blSub").textContent = BL.de + " a " + BL.ate + " · faturamento projetado da Listagem Geral; “a liberar” = pedidos ainda com item sem liberação";
@@ -391,7 +430,7 @@
   $("anoAnt").href = "?ano=" + (ANO - 1) + "&mes=" + estado.mes;
   $("anoProx").href = "?ano=" + (ANO + 1) + "&mes=" + estado.mes;
 
-  renderTabela(); renderFoco(); renderDetalhe(); montarBacklog();
+  renderTabela(); renderFoco(); renderDetalhe(); montarBacklog(); evRender();
   $("cnBtnMes").textContent = "Mês em foco (" + FA.meses[estado.mes - 1].label + ")"; cnCarregar();
 })();
 </script>
