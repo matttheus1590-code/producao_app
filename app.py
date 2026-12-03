@@ -12084,6 +12084,16 @@ def _planta_extra_pcp(hoje):
         return {"blocos": [], "risco": None}
 
 
+def _planta_extra_exp(kp):
+    ex = _planta_extra(_planta_blocos_expedicao, ("pedido", "pedidos"), "pedidos parados na expedição", kp)
+    try:
+        ex["kpis"] = _planta_kpis_expedicao(kp, ex["blocos"])
+    except Exception:
+        current_app.logger.exception("Planta 360: falha nos KPIs da expedição")
+        ex["kpis"] = []
+    return ex
+
+
 def _planta_seguro(fn, *args):
     """Os detalhes do pop-up nunca derrubam o status da área: se falharem, a área aparece só com o resumo."""
     try:
@@ -12091,6 +12101,136 @@ def _planta_seguro(fn, *args):
     except Exception:
         current_app.logger.exception("Planta 360: falha nos detalhes (%s)", getattr(fn, "__name__", "?"))
         return []
+
+
+def _kpi(rot, valor, tom=""):
+    """Um número da plaquinha de KPIs que aparece ao passar o mouse na área (PLANTA 360°). tom: bom / atencao / ruim / ''."""
+    return {"rot": rot, "valor": str(valor), "tom": tom}
+
+
+def _dias_kpi(v):
+    return "—" if v is None else (f"{v:.1f}".rstrip("0").rstrip(".").replace(".", ",") + " d")
+
+
+def _planta_lead_times_estacao():
+    """Lead time do MÊS ATUAL por estação (a mesma conta do Painel, `_lead_time_painel_agrupado`): espera na fila + chão de fábrica.
+    Devolve {estação: {"fila", "chao", "total", "ref_ano", "n"}}; qualquer falha devolve {} e os KPIs mostram "—"."""
+    try:
+        prod = _lead_time_painel_agrupado(date.today())["producao"]
+        fila = {l["chave"]: l for l in prod["fila"]["por_estacao"]}
+        chao = {l["chave"]: l for l in prod["chao"]["por_estacao"]}
+    except Exception:
+        current_app.logger.exception("Planta 360: falha no lead time por estação")
+        return {}
+    out = {}
+    for ch in set(fila) | set(chao):
+        f, c = fila.get(ch), chao.get(ch)
+        fa, ca = (f or {}).get("atual_media"), (c or {}).get("atual_media")
+        out[ch] = {"fila": fa, "chao": ca, "total": round(fa + ca, 1) if (fa is not None and ca is not None) else None,
+                   "ref": round((f or {}).get("media") + (c or {}).get("media"), 1) if (f and c and f.get("media") is not None and c.get("media") is not None) else None, "n": max((f or {}).get("atual_n") or 0, (c or {}).get("atual_n") or 0),
+                   "semaforo": (c or f or {}).get("semaforo")}
+    return out
+
+
+def _planta_kpis_estacao(est, d, atr, itens, lt, hoje):
+    """KPIs da plaquinha de uma estação: fila, em produção, atrasados, lead time do mês e o item mais atrasado."""
+    ltm = lt.get(est) or {}
+    tom_lt = {"🔴": "ruim", "🟡": "atencao", "🟢": "bom"}.get(ltm.get("semaforo"), "")
+    mais_atrasado = max([(hoje - i[3]).days for i in itens if i[3] and i[3] < hoje], default=0)
+    return [_kpi("Na fila", d["fila"]), _kpi("Em produção", d["producao"]),
+            _kpi("Atrasados", atr, "ruim" if atr else "bom"),
+            _kpi("Lead time do mês", _dias_kpi(ltm.get("total")), tom_lt),
+            _kpi("Lead time médio do ano", _dias_kpi(ltm.get("ref"))),
+            _kpi("Espera na fila (mês)", _dias_kpi(ltm.get("fila"))), _kpi("Chão de fábrica (mês)", _dias_kpi(ltm.get("chao"))),
+            _kpi("Mais atrasado há", f"{mais_atrasado} d" if mais_atrasado else "—", "ruim" if mais_atrasado else "")]
+
+
+def _planta_kpis_pcp(hoje):
+    mes = _resumo_mes_pcp(hoje.year, hoje.month)
+    ny, nm = _somar_meses(hoje.year, hoje.month, 1)
+    prox = _resumo_mes_pcp(ny, nm)
+    return [_kpi(f"Projeção {mes['mes_label']}", f"{mes['pedidos_total']} ped · {_moeda_brl_py(mes['valor_total'])}"),
+            _kpi("Já liberados", f"{mes['pedidos_finalizados']} · {_moeda_brl_py(mes['valor_finalizado'])}", "bom"),
+            _kpi("A liberar (backlog do mês)", f"{mes['pedidos_em_aberto']} · {_moeda_brl_py(mes['valor_em_aberto'])}", "atencao" if mes["pedidos_em_aberto"] else "bom"),
+            _kpi(f"Backlog {prox['mes_label']}", f"{prox['pedidos_em_aberto']} ped · {_moeda_brl_py(prox['valor_em_aberto'])}")]
+
+
+def _planta_kpis_expedicao(kp, blocos):
+    kan = next((b for b in blocos if b.get("tipo") == "kanban"), None)
+    sai = next((b for b in blocos if b.get("tipo") == "saidas"), None)
+    por_col = {c["titulo"]: c for c in (kan or {}).get("colunas", [])}
+    criticos = sum(c["total"] for t, c in por_col.items() if t in ("5 a 9 dias", "10 dias ou mais"))
+    mais_antigo = max([cd["dias"] for c in por_col.values() for cd in c["cards"]], default=0)
+    sem_nf = sum(1 for c in por_col.values() for cd in c["cards"] if cd["sem_nf"])
+    out = [_kpi("Parados na expedição", sum(c["total"] for c in por_col.values())),
+           _kpi("Parados há 5 d ou +", criticos, "ruim" if criticos else "bom"),
+           _kpi("Mais antigo parado", f"{mais_antigo} d" if mais_antigo else "—", "ruim" if mais_antigo >= 5 else ""),
+           _kpi("Sem NF (faturar)", sem_nf, "atencao" if sem_nf else "bom")]
+    if sai:
+        out += [_kpi("Saíram hoje", sai["dias"][0]["n"], "bom" if sai["dias"][0]["n"] else ""),
+                _kpi("Saíram em 7 dias", sum(d["n"] for d in sai["dias"]))]
+    return out
+
+
+def _planta_kpis_qualidade(rncs, hoje):
+    venc = sum(1 for r in rncs if r.prazo_acao_corretiva and r.prazo_acao_corretiva < hoje)
+    prox = sum(1 for r in rncs if r.prazo_acao_corretiva and hoje <= r.prazo_acao_corretiva <= hoje + timedelta(days=planta360.DIAS_RISCO_RNC))
+    sem_prazo = sum(1 for r in rncs if not r.prazo_acao_corretiva)
+    return [_kpi("RNCs abertas", len(rncs)), _kpi("Ação corretiva vencida", venc, "ruim" if venc else "bom"),
+            _kpi(f"Vencem em {planta360.DIAS_RISCO_RNC} d", prox, "atencao" if prox else ""), _kpi("Sem prazo definido", sem_prazo)]
+
+
+def _planta_kpis_pd(pd_, projetos):
+    pcts = [float(x.percentual_conclusao or 0) for x in projetos]
+    return [_kpi("Projetos ativos", pd_["ativos"]), _kpi("Atrasados", pd_["atrasados"], "ruim" if pd_["atrasados"] else "bom"),
+            _kpi("Concluídos", pd_["concluidos"], "bom"),
+            _kpi("Conclusão média (ativos)", f"{round(sum(pcts) / len(pcts))}%" if pcts else "—")]
+
+
+def _planta_indice_busca(areas):
+    """Índice para o filtro por PV / cliente da PLANTA 360°: para cada pedido, onde ele está agora (estação, expedição, PCP) e com que risco."""
+    idx = {}
+
+    def _add(pv, cliente, area, onde, r, m=""):
+        pv = str(pv or "").strip()
+        if not pv or pv == "—":
+            return
+        e = idx.setdefault(pv, {"pv": pv, "cliente": cliente or "—", "onde": []})
+        if e["cliente"] in ("", "—") and cliente:
+            e["cliente"] = cliente
+        e["onde"].append({"area": area, "txt": onde, "r": r, "m": m})
+
+    for a in areas.values():
+        for b in a.get("blocos", []):
+            if b.get("grupos"):   # estações: agrupado por pedido
+                n = len(b["rows"])
+                for k, g in enumerate(b["grupos"]):
+                    fim = b["grupos"][k + 1]["ini"] if k + 1 < len(b["grupos"]) else n
+                    _add(g["pv"], g["cliente"], a["id"], f"{b['titulo']} · {g['n']} {'item' if g['n'] == 1 else 'itens'}", g["r"], g["m"])
+            elif b.get("tipo") == "kanban":
+                for c in b["colunas"]:
+                    for cd in c["cards"]:
+                        _add(cd["pv"], cd["cliente"], a["id"], f"Parado {cd['dias']} d na expedição", {"ok": "ok", "risco": "risco"}.get(c["cls"], "atrasado"))
+            elif a["id"] == "pcp" and b.get("cols") and b["cols"][0]["t"] == "PV":
+                for rw in b["rows"]:
+                    _add(rw["c"][0], rw["c"][1], "pcp", f"PCP · {b['titulo'].split(' · ')[0]}", rw["r"], rw["m"])
+    return sorted(idx.values(), key=lambda e: e["pv"])
+
+
+def _planta_resumo_geral(areas, hoje):
+    """Barra de resumo no topo do mapa: leitura da fábrica sem passar o mouse."""
+    atrasados = sum(a["atrasados"] for a in areas.values() if a["id"] not in ("pcp",) and a.get("status") != "sem_dados")
+    pcp = areas.get("pcp") or {}
+    exp = areas.get("expedicao") or {}
+    risco_pcp = (pcp.get("risco") or {})
+    criticas = [a["rotulo"] for a in areas.values() if a["status"] == "critico"]
+    kp_exp = {k["rot"]: k["valor"] for k in exp.get("kpis", [])}
+    chips = [{"rot": "Itens atrasados (estações)", "valor": str(atrasados), "tom": "ruim" if atrasados else "bom"},
+             {"rot": "Parados na expedição", "valor": kp_exp.get("Parados na expedição", "—"), "tom": "atencao"},
+             {"rot": "Parados há 5 d ou +", "valor": kp_exp.get("Parados há 5 d ou +", "—"), "tom": "ruim" if kp_exp.get("Parados há 5 d ou +", "0") not in ("0", "—") else "bom"},
+             {"rot": "Faturamento projetado em risco", "valor": _moeda_brl_py(risco_pcp.get("valor_risco") or 0), "tom": "atencao" if risco_pcp.get("valor_risco") else "bom"},
+             {"rot": "Áreas críticas", "valor": str(len(criticas)), "tom": "ruim" if criticas else "bom", "txt": ", ".join(criticas)}]
+    return chips
 
 
 _PLANTA_CACHE = {"t": 0.0, "dados": None}
@@ -12140,6 +12280,7 @@ def _planta360_dados(forcar=False):
         current_app.logger.exception("Planta 360: falha ao ler estações")
         erro_est = True
 
+    lt_est = _planta_lead_times_estacao()
     for a in planta360.AREAS:
         if a["fonte"] != "estacao":
             continue
@@ -12152,7 +12293,8 @@ def _planta360_dados(forcar=False):
         _area(a, d["fila"] + d["producao"], atr,
               [{"rot": "Na fila", "valor": d["fila"]}, {"rot": "Em produção", "valor": d["producao"]},
                {"rot": "Atrasados", "valor": atr, "alerta": atr > 0}], link, "Abrir Kanban da estação",
-              extra=_planta_extra(_planta_blocos_estacao, ("item", "itens"), "itens em aberto da estação", itens_est.get(a["estacao"], []), hoje))
+              extra={**_planta_extra(_planta_blocos_estacao, ("item", "itens"), "itens em aberto da estação", itens_est.get(a["estacao"], []), hoje),
+                     "kpis": _planta_kpis_estacao(a["estacao"], d, atr, itens_est.get(a["estacao"], []), lt_est, hoje)})
 
     por_id = {a["id"]: a for a in planta360.AREAS}
 
@@ -12166,7 +12308,7 @@ def _planta360_dados(forcar=False):
         _area(por_id["pcp"], abertos, atr,
               [{"rot": "Itens em aberto", "valor": abertos}, {"rot": "Liberação vencida", "valor": atr, "alerta": atr > 0},
                {"rot": "Sem data prevista", "valor": sem_prev}], url_for("programacao_semana"), "Abrir Programação",
-              extra=_planta_extra_pcp(hoje))
+              extra={**_planta_extra_pcp(hoje), "kpis": _planta_kpis_pcp(hoje)})
     except Exception:
         current_app.logger.exception("Planta 360: falha no PCP")
         _sem_dados(por_id["pcp"], url_for("programacao_semana"))
@@ -12180,7 +12322,7 @@ def _planta360_dados(forcar=False):
         _area(por_id["expedicao"], total, vermelhos + amarelos,
               [{"rot": "Parados na expedição", "valor": total}, {"rot": "Críticos (5 d ou +)", "valor": vermelhos, "alerta": vermelhos > 0},
                {"rot": "Sem NF (faturar)", "valor": kp["kpis"][5]["valor"]}],
-              url_for("gestao_operacao_kanban_expedicao"), "Abrir Kanban de Expedição", extra=_planta_extra(_planta_blocos_expedicao, ("pedido", "pedidos"), "pedidos parados na expedição", kp))
+              url_for("gestao_operacao_kanban_expedicao"), "Abrir Kanban de Expedição", extra=_planta_extra_exp(kp))
     except Exception:
         current_app.logger.exception("Planta 360: falha na expedição")
         _sem_dados(por_id["expedicao"], url_for("gestao_operacao_kanban_expedicao"))
@@ -12192,7 +12334,8 @@ def _planta360_dados(forcar=False):
         venc = abertas.filter(RncQualidade.prazo_acao_corretiva.isnot(None), RncQualidade.prazo_acao_corretiva < hoje).count()
         _area(por_id["qualidade"], n_ab, venc,
               [{"rot": "RNCs abertas", "valor": n_ab}, {"rot": "Ação corretiva vencida", "valor": venc, "alerta": venc > 0}],
-              url_for("qualidade_dashboard"), "Abrir Qualidade", extra=_planta_extra(_planta_blocos_qualidade, ("RNC", "RNCs"), "RNCs abertas", abertas.all(), hoje))
+              url_for("qualidade_dashboard"), "Abrir Qualidade",
+              extra={**_planta_extra(_planta_blocos_qualidade, ("RNC", "RNCs"), "RNCs abertas", abertas.all(), hoje), "kpis": _planta_kpis_qualidade(abertas.all(), hoje)})
     except Exception:
         current_app.logger.exception("Planta 360: falha na qualidade")
         _sem_dados(por_id["qualidade"], url_for("qualidade_dashboard"))
@@ -12203,7 +12346,8 @@ def _planta360_dados(forcar=False):
         _area(por_id["pd"], pd_["ativos"], pd_["atrasados"],
               [{"rot": "Projetos ativos", "valor": pd_["ativos"]}, {"rot": "Atrasados", "valor": pd_["atrasados"], "alerta": pd_["atrasados"] > 0},
                {"rot": "Concluídos", "valor": pd_["concluidos"]}], url_for("pd_dashboard"), "Abrir P&D",
-              extra=_planta_extra(_planta_blocos_pd, ("projeto", "projetos"), "projetos de P&D ativos", [x for x in ProjetoPD.query.all() if not x.concluido]))
+              extra={**_planta_extra(_planta_blocos_pd, ("projeto", "projetos"), "projetos de P&D ativos", [x for x in ProjetoPD.query.all() if not x.concluido]),
+                     "kpis": _planta_kpis_pd(pd_, [x for x in ProjetoPD.query.all() if not x.concluido])})
     except Exception:
         current_app.logger.exception("Planta 360: falha no P&D")
         _sem_dados(por_id["pd"], url_for("pd_dashboard"))
@@ -12212,6 +12356,13 @@ def _planta360_dados(forcar=False):
     dados = {"areas": [areas[a["id"]] for a in planta360.AREAS if a["id"] in areas], "contagem": contagem,
              "geral": planta360.pior_status(*[x["status"] for x in areas.values()]),
              "atualizado_em": datetime.now().strftime("%d/%m/%Y %H:%M"), "limite_critico_pct": planta360.LIMITE_CRITICO_PCT}
+    for k in ("resumo", "busca"):
+        dados[k] = []
+    try:
+        dados["resumo"] = _planta_resumo_geral(areas, hoje)
+        dados["busca"] = _planta_indice_busca(areas)
+    except Exception:
+        current_app.logger.exception("Planta 360: falha no resumo/busca")
     _PLANTA_CACHE["t"], _PLANTA_CACHE["dados"] = agora, dados
     return dados
 

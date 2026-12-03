@@ -14,10 +14,15 @@ const reduzMovimento = window.matchMedia && window.matchMedia("(prefers-reduced-
 const celular = window.matchMedia && window.matchMedia("(max-width: 768px)").matches;
 
 /* ------------------------------------------------------------------ dados / lista / legenda */
+const ORDEM_ST = { sem_dados: -1, normal: 0, atencao: 1, critico: 2 };
 function aplicarDados(d) {
   if (!d || !d.areas) return;
+  const antes = ESTADO.dados || {};
   ESTADO.dados = {};
   d.areas.forEach(a => { ESTADO.dados[a.id] = a; });
+  ESTADO.busca = d.busca || [];
+  renderResumo(d.resumo || []);
+  avisarPiora(antes);
   const c = d.contagem || {};
   document.getElementById("p360CntNormal").textContent = c.normal || 0;
   document.getElementById("p360CntAtencao").textContent = c.atencao || 0;
@@ -28,6 +33,24 @@ function aplicarDados(d) {
   renderLista();
   if (ESTADO.modal) abrirModal(ESTADO.modal);   // dados novos: atualiza a janela aberta
   if (cena.pronta) atualizarCena();
+  reaplicarFiltro(); atualizarTip();
+}
+/* ---- barra de resumo geral (topo do mapa) ---- */
+function renderResumo(chips) {
+  const el = document.getElementById("p360Resumo"); if (!el) return;
+  el.style.display = chips.length ? "" : "none";
+  el.innerHTML = chips.map(c => `<div class="p360-rs t-${esc(c.tom || "")}" title="${esc(c.txt || c.rot)}"><b>${esc(c.valor)}</b><span>${esc(c.rot)}</span></div>`).join("");
+}
+/* ---- aviso quando uma área piora entre uma atualização e outra ---- */
+function avisarPiora(antes) {
+  const piorou = [];
+  Object.values(ESTADO.dados).forEach(a => { const o = antes[a.id]; if (o && (ORDEM_ST[a.status] ?? -1) > (ORDEM_ST[o.status] ?? -1)) piorou.push({ a, de: o.status }); });
+  if (!piorou.length) return;
+  ESTADO.piscou = ESTADO.piscou || new Set();
+  piorou.forEach(({ a }) => { ESTADO.piscou.add(a.id); setTimeout(() => { ESTADO.piscou.delete(a.id); pintarRotulos(); }, 3200); });
+  const t = document.getElementById("p360Toast");
+  t.innerHTML = piorou.map(({ a, de }) => `⚠ ${esc(a.rotulo)} piorou: ${ROT_STATUS[de]} → ${ROT_STATUS[a.status]}`).join("<br>");
+  t.hidden = false; clearTimeout(ESTADO.toastT); ESTADO.toastT = setTimeout(() => { t.hidden = true; }, 8000);
 }
 function esc(t) { return String(t == null ? "" : t).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 function metricasHtml(a) {
@@ -378,16 +401,20 @@ function montarCena() {
     }
     const hit = new THREE.Mesh(new THREE.BoxGeometry(L.w - 0.3, 5, L.d - 0.3), new THREE.MeshBasicMaterial({ visible: false }));
     hit.position.set(L.cx, 2.7, L.cz); hit.userData.areaId = id; scene.add(hit); cena.hits.push(hit);
-    cena.areas[id] = { grupo: g, pad, bordas, L };
+    const halo = new THREE.Mesh(new THREE.PlaneGeometry(L.w + 1.8, L.d + 1.8), new THREE.MeshBasicMaterial({ color: COR_STATUS.critico, transparent: true, opacity: 0, depthWrite: false }));
+    halo.rotation.x = -Math.PI / 2; halo.position.set(L.cx, 0.21, L.cz); halo.renderOrder = 0; scene.add(halo);   // halo vermelho pulsando sob a área crítica
+    cena.areas[id] = { grupo: g, pad, bordas, L, halo };
     // rótulo (HTML)
     const el = document.createElement("div"); el.className = "p360-label"; el.dataset.id = id;
-    el.innerHTML = `<span class="p360-dot"></span><span>${esc(L.curto)}</span>`;
+    el.innerHTML = `<span class="p360-dot"></span><span>${esc(L.curto)}</span><span class="p360-cont" title="Itens atrasados"></span>`;
     stage.querySelector(".p360-labels").appendChild(el); cena.labels[id] = el;
     el.addEventListener("mouseenter", () => definirHover(id));
+    cena.pos = cena.pos || {};
     el.addEventListener("mouseleave", () => definirHover(null));
     el.addEventListener("click", ev => { ev.stopPropagation(); abrirModal(id); });
   });
 
+  montarFluxos();
   // veículos: um caminhão parado nas docas (oeste); dois passam pela rua da frente, em sentidos opostos; duas empilhadeiras no corredor
   const doca = caminhao(0x1f5fbf); doca.rotation.y = Math.PI / 2; doca.position.set(-27.2, 0.1, -2.6); scene.add(doca);
   const t2 = caminhao(0xf26b21); t2.position.set(-52, 0.1, 23.4); scene.add(t2);
@@ -407,6 +434,47 @@ function montarCena() {
   atualizarCena();
   atualizarRotulos();
   laco();
+}
+
+/* ------------------------------------------------------------------ setas de fluxo de produção (editável) */
+/* De onde o trabalho sai para onde ele vai. A cor segue o status da área de ORIGEM: o ponto que está segurando o fluxo fica evidente.
+   pts = caminho [x, z] pelo corredor central (cada fluxo usa uma raia própria para as setas não se sobreporem). */
+const FLUXOS = [
+  { de: "corte", pts: [[-2.4, -19.5], [-0.9, -19.5], [-0.9, -12.5], [-2.4, -12.5]] },        // Corte → Espumagem
+  { de: "espumagem", pts: [[-2.4, -9.5], [-0.9, -9.5], [-0.9, -2.5], [-2.4, -2.5]] },       // Espumagem → Qualidade
+  { de: "silicone", pts: [[2.4, -16.5], [0.9, -16.5], [0.9, 0.5], [-2.4, 0.5]] },           // Silicone → Qualidade
+  { de: "pu", pts: [[2.6, -3], [2.0, -3], [2.0, 1.8], [-2.4, 1.8]] },                       // PU → Qualidade
+  { de: "qualidade", pts: [[-9.5, -1], [-16.5, -1]] },                                       // Qualidade → Expedição
+];
+function montarFluxos() {
+  const shape = new THREE.Shape(); shape.moveTo(0, 0.55); shape.lineTo(-0.5, -0.3); shape.lineTo(0, -0.05); shape.lineTo(0.5, -0.3); shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape); geo.rotateX(-Math.PI / 2);   // deitada no chão, "frente" = -z
+  cena.fluxos = FLUXOS.map(f => {
+    const pts = f.pts.map(([x, z]) => new THREE.Vector3(x, 0.34, z)), seg = []; let len = 0;
+    for (let i = 0; i < pts.length - 1; i++) { const d = pts[i + 1].distanceTo(pts[i]); seg.push({ a: pts[i], b: pts[i + 1], d, ini: len }); len += d; }
+    const n = Math.max(2, Math.round(len / 2.4)), chev = [];
+    const m = new THREE.MeshBasicMaterial({ color: COR_STATUS.sem_dados, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide });
+    for (let i = 0; i < n; i++) { const c = new THREE.Mesh(geo, m); c.renderOrder = 4; scene.add(c); chev.push(c); }
+    return { de: f.de, seg, len, chev, mat: m, esp: len / n };
+  });
+  cena.fluxoVisivel = true;
+}
+function atualizarFluxos() {
+  if (!cena.fluxos) return;
+  cena.fluxos.forEach(f => f.mat.color.setHex(COR_STATUS[corStatus(f.de)]));
+}
+function mostrarFluxos(v) { cena.fluxoVisivel = v; (cena.fluxos || []).forEach(f => f.chev.forEach(c => { c.visible = v; })); }
+function animarFluxos(t) {
+  if (!cena.fluxos || !cena.fluxoVisivel) return;
+  cena.fluxos.forEach(f => {
+    const off = reduzMovimento ? 0 : (t * 1.6) % f.esp;
+    f.chev.forEach((c, i) => {
+      const sdist = (i * f.esp + off) % f.len; let sg = f.seg[f.seg.length - 1];
+      for (const x of f.seg) if (sdist <= x.ini + x.d) { sg = x; break; }
+      const u = Math.min(1, Math.max(0, (sdist - sg.ini) / sg.d)), dx = sg.b.x - sg.a.x, dz = sg.b.z - sg.a.z;
+      c.position.set(sg.a.x + dx * u, 0.34, sg.a.z + dz * u); c.rotation.y = Math.atan2(-dx, -dz);
+    });
+  });
 }
 
 const FIT = { hw: 40, hh: 36 };
@@ -443,15 +511,64 @@ function atualizarCena() {
   Object.entries(cena.areas).forEach(([id, A]) => {
     const st = corStatus(id), cor = COR_STATUS[st];
     A.pad.material.color.setHex(cor); A.bordas.forEach(b => b.material.color.setHex(cor));
-    const el = cena.labels[id]; el.className = "p360-label st-" + st; el.querySelector(".p360-dot").style.background = CSS_STATUS[st];
+    const el = cena.labels[id]; el.querySelector(".p360-dot").style.background = CSS_STATUS[st];
+    const a = ESTADO.dados[id], n = a ? a.atrasados : 0, c = el.querySelector(".p360-cont");
+    c.textContent = n ? "⚠ " + n : "";
+  });
+  atualizarFluxos(); pintarRotulos();
+}
+/* classes dos rótulos: status, destaque (mouse / modo TV), atrasados, filtro por pedido, piscada de piora */
+function pintarRotulos() {
+  const dest = idDestaque(), f = ESTADO.filtroAreas;
+  Object.entries(cena.labels).forEach(([id, el]) => {
+    const a = ESTADO.dados[id];
+    el.className = "p360-label st-" + corStatus(id) + (dest === id ? " hover" : "") + (a && a.atrasados ? " tem-atraso" : "") +
+      (f ? (f.has(id) ? " acesa" : " apagado") : "") + (ESTADO.piscou && ESTADO.piscou.has(id) ? " piscou" : "");
   });
 }
+function idDestaque() { return ESTADO.hover || ESTADO.foco || null; }
 function definirHover(id) {
   if (ESTADO.hover === id) return;
   ESTADO.hover = id;
-  Object.entries(cena.labels).forEach(([k, el]) => el.classList.toggle("hover", k === id));
+  pintarRotulos();
   if (renderer) renderer.domElement.style.cursor = id ? "pointer" : "grab";
+  agendarTip();
 }
+
+/* ---- plaquinha translúcida de KPIs (passar o mouse; no modo TV acompanha o rodízio) ---- */
+const tipEl = document.getElementById("p360Tip");
+function tipHtml(id) {
+  const a = ESTADO.dados[id], L = LAYOUT[id] || {}, st = a ? a.status : "sem_dados";
+  if (L.placeholder) return `<h5>🏗️ ${esc(L.curto)}</h5><div class="mais">Área ainda a estruturar no sistema.</div>`;
+  const ks = a ? (a.kpis && a.kpis.length ? a.kpis : (a.metricas || []).map(m => ({ rot: m.rot, valor: String(m.valor), tom: m.alerta ? "ruim" : "" }))) : [];
+  return `<h5><span class="p360-dot" style="width:10px;height:10px;border-radius:50%;display:inline-block;background:${CSS_STATUS[st]}"></span>${esc(a ? a.rotulo : L.curto)} <span class="p360-badge" style="background:${CSS_STATUS[st]}">${ROT_STATUS[st]}</span></h5>` +
+    (ks.length ? ks.map(k => `<div class="k t-${esc(k.tom || "")}"><span>${esc(k.rot)}</span><b>${esc(k.valor)}</b></div>`).join("") : `<div class="mais">Sem dados disponíveis agora.</div>`) +
+    `<div class="mais">Clique na área para ver pedidos e riscos</div>`;
+}
+function agendarTip() {
+  clearTimeout(ESTADO.tipT);
+  const id = idDestaque();
+  if (!id || ESTADO.modal || celular) { esconderTip(); return; }
+  if (ESTADO.tv && ESTADO.foco === id && !ESTADO.hover) { mostrarTip(id); return; }
+  ESTADO.tipT = setTimeout(() => mostrarTip(id), 280);   // aparece "brevemente" depois de parar o mouse na área
+}
+function mostrarTip(id) {
+  if (!tipEl || idDestaque() !== id || ESTADO.modal) return;
+  tipEl.innerHTML = tipHtml(id); tipEl.hidden = false; ESTADO.tipId = id; posicionarTip();
+  requestAnimationFrame(() => tipEl.classList.add("on"));
+}
+function esconderTip() { if (!tipEl) return; tipEl.classList.remove("on"); ESTADO.tipId = null; clearTimeout(ESTADO.tipT); setTimeout(() => { if (!ESTADO.tipId) tipEl.hidden = true; }, 200); }
+function atualizarTip() { if (ESTADO.tipId && idDestaque() === ESTADO.tipId) { tipEl.innerHTML = tipHtml(ESTADO.tipId); posicionarTip(); } }
+function posicionarTip() {
+  const id = ESTADO.tipId, pos = cena.pos && cena.pos[id]; if (!pos || tipEl.hidden) return;
+  const w = stage.clientWidth, h = stage.clientHeight, tw = tipEl.offsetWidth, th = tipEl.offsetHeight;
+  const lw = (cena.labels[id] ? cena.labels[id].offsetWidth : 80) / 2 + 12;   // sai ao lado do rótulo, sem cobri-lo
+  let x = pos.x + lw; if (x + tw > w - 8) x = pos.x - tw - lw;
+  x = Math.max(8, Math.min(x, w - tw - 8));
+  const y = Math.max(8, Math.min(pos.y - th / 2, h - th - 8));
+  tipEl.style.left = x + "px"; tipEl.style.top = y + "px";
+}
+
 /* ---- janela centralizada (abre no clique, não ao passar o mouse) ---- */
 const modal = document.getElementById("p360Modal"), modalCaixa = document.getElementById("p360ModalCaixa");
 function abrirModal(id) {
@@ -480,8 +597,11 @@ function atualizarRotulos() {
   Object.entries(cena.labels).forEach(([id, el]) => {
     const L = LAYOUT[id]; _v.set(L.cx, 4.3, L.cz).project(camera);
     const dy = (L.dy || 0) * (celular ? 0.85 : 1), dx = (L.dx || 0) * (celular ? 1.6 : 1);
-    el.style.transform = `translate(-50%,-50%) translate(${(_v.x * 0.5 + 0.5) * w + dx}px,${(-_v.y * 0.5 + 0.5) * h + dy}px)`;
+    const px = (_v.x * 0.5 + 0.5) * w + dx, py = (-_v.y * 0.5 + 0.5) * h + dy;
+    el.style.transform = `translate(-50%,-50%) translate(${px}px,${py}px)`;
+    (cena.pos = cena.pos || {})[id] = { x: px, y: py };
   });
+  if (ESTADO.tipId) posicionarTip();
 }
 
 /* ------------------------------------------------------------------ interação */
@@ -495,7 +615,7 @@ function ligarInteracao() {
   raycaster = new THREE.Raycaster();
   const cv = renderer.domElement; let ini = null;
   cv.style.cursor = "grab";
-  cv.addEventListener("pointerdown", e => { ini = { x: e.clientX, y: e.clientY }; cv.style.cursor = "grabbing"; });
+  cv.addEventListener("pointerdown", e => { ini = { x: e.clientX, y: e.clientY }; cv.style.cursor = "grabbing"; esconderTip(); });
   cv.addEventListener("pointermove", e => {
     if (e.pointerType === "touch" || (e.buttons && e.buttons !== 0)) return;
     definirHover(pegarArea(e));        // só destaca o setor; a janela abre no clique
@@ -525,12 +645,15 @@ function laco() {
   });
   const ponte = cena.areas.projeto_especial && cena.areas.projeto_especial.grupo.getObjectByName("ponte");
   if (ponte && !reduzMovimento) ponte.position.x = 1.5 + 6 * Math.sin(t * 0.25);
+  const filtro = ESTADO.filtroAreas;
   Object.entries(cena.areas).forEach(([id, A]) => {
-    const st = corStatus(id), hov = ESTADO.hover === id || ESTADO.modal === id;
+    const st = corStatus(id), acesa = filtro && filtro.has(id), hov = ESTADO.hover === id || ESTADO.foco === id || ESTADO.modal === id || acesa;
     const pulso = st === "critico" && !reduzMovimento ? 0.12 * Math.sin(t * 4) : 0;
-    A.pad.material.opacity = (hov ? 0.5 : 0.18) + pulso;
+    A.pad.material.opacity = filtro && !acesa ? 0.06 : (hov ? 0.5 : 0.18) + pulso;
     const esc_ = hov ? 1.9 : 1; A.bordas.forEach(b => { b.scale.y = esc_; });
+    A.halo.material.opacity = st === "critico" && !(filtro && !acesa) ? (reduzMovimento ? 0.22 : 0.12 + 0.14 * (0.5 + 0.5 * Math.sin(t * 3))) : 0;   // halo pulsando sob a área crítica
   });
+  animarFluxos(t);
   controls.update();
   renderer.render(scene, camera);
 }
@@ -554,6 +677,92 @@ async function recarregar(forcar) {
 }
 document.getElementById("p360Atualizar").addEventListener("click", () => recarregar(true));
 
+/* ------------------------------------------------------------------ busca por PV / cliente */
+const qEl = document.getElementById("p360Q"), sugEl = document.getElementById("p360Sug"), pedEl = document.getElementById("p360Pedido");
+const norm = t => String(t == null ? "" : t).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+function nomeArea(id) { const a = ESTADO.dados[id]; return a ? a.rotulo : ((LAYOUT[id] && LAYOUT[id].curto) || id); }
+function sugestoes(q) {
+  const n = norm(q).trim(); if (!n) return [];
+  const achados = (ESTADO.busca || []).filter(e => norm(e.pv).includes(n) || norm(e.cliente).includes(n));
+  const lista = achados.sort((a, b) => (norm(a.pv).startsWith(n) ? 0 : 1) - (norm(b.pv).startsWith(n) ? 0 : 1) || a.pv.localeCompare(b.pv, "pt", { numeric: true })).slice(0, 6)
+    .map(e => ({ rot: `<b>PV ${esc(e.pv)}</b> · ${esc(e.cliente)}`, pvs: [e.pv] }));
+  const porCli = {}; achados.forEach(e => { (porCli[e.cliente] = porCli[e.cliente] || []).push(e.pv); });
+  const cli = Object.entries(porCli).filter(([c, v]) => v.length > 1 && norm(c).includes(n)).slice(0, 3).map(([c, v]) => ({ rot: `👥 Todos os pedidos de <b>${esc(c)}</b> (${v.length})`, pvs: v }));
+  return cli.concat(lista);
+}
+function mostrarSug() {
+  const q = qEl.value, sg = ESTADO.sug = sugestoes(q); ESTADO.sugI = -1;
+  if (!q.trim()) { sugEl.hidden = true; return; }
+  sugEl.innerHTML = sg.length ? sg.map((x, i) => `<button type="button" data-i="${i}">${x.rot}</button>`).join("") : `<button type="button" disabled>Nenhum pedido em aberto encontrado</button>`;
+  sugEl.hidden = false;
+}
+function escolherFiltro(pvs, rot) {
+  ESTADO.filtro = { pvs, rot }; sugEl.hidden = true; qEl.value = rot || ""; reaplicarFiltro();
+}
+function limparFiltro() { ESTADO.filtro = null; ESTADO.filtroAreas = null; qEl.value = ""; sugEl.hidden = true; pedEl.hidden = true; pintarRotulos(); }
+function reaplicarFiltro() {
+  const f = ESTADO.filtro; if (!f) { ESTADO.filtroAreas = null; if (pedEl) pedEl.hidden = true; return; }
+  const porPv = new Map((ESTADO.busca || []).map(e => [e.pv, e]));
+  const ents = f.pvs.map(pv => porPv.get(pv)).filter(Boolean);
+  ESTADO.filtroAreas = new Set(ents.flatMap(e => e.onde.map(o => o.area)));
+  const EMO = { atrasado: "🔴", risco: "🟡", sem_data: "⚪", ok: "🟢", liberado: "✅" };
+  pedEl.innerHTML = `<h4><span>🔎 ${f.pvs.length > 1 ? esc(f.rot) : "Onde está o pedido"}</span><button type="button" id="p360LimparBusca" aria-label="Limpar busca">✕</button></h4>` +
+    (ents.length ? ents.slice(0, 8).map(e => `<div class="pv">PV ${esc(e.pv)} <span>· ${esc(e.cliente)}</span></div>` +
+      e.onde.map(o => `<a class="r-${esc(o.r)}" data-area="${esc(o.area)}" title="${esc(o.m)}">${EMO[o.r] || "•"} <span><b>${esc(nomeArea(o.area))}</b> — ${esc(o.txt)}${o.m ? " · " + esc(o.m) : ""}</span></a>`).join("")).join("") +
+      (ents.length > 8 ? `<div class="pv"><span>+ ${ents.length - 8} pedidos</span></div>` : "") : `<div class="pv"><span>Este pedido não está mais em aberto em nenhuma área.</span></div>`);
+  pedEl.hidden = false; pintarRotulos();
+}
+qEl.addEventListener("input", mostrarSug);
+qEl.addEventListener("focus", () => { if (qEl.value.trim()) mostrarSug(); });
+qEl.addEventListener("keydown", ev => {
+  const n = (ESTADO.sug || []).length;
+  if (ev.key === "ArrowDown" && n) { ESTADO.sugI = (ESTADO.sugI + 1) % n; }
+  else if (ev.key === "ArrowUp" && n) { ESTADO.sugI = (ESTADO.sugI - 1 + n) % n; }
+  else if (ev.key === "Enter") { const x = (ESTADO.sug || [])[Math.max(0, ESTADO.sugI)]; if (x) escolherFiltro(x.pvs, x.pvs.length > 1 ? x.rot.replace(/<[^>]+>/g, "") : "PV " + x.pvs[0]); ev.preventDefault(); return; }
+  else if (ev.key === "Escape") { limparFiltro(); return; } else return;
+  sugEl.querySelectorAll("button").forEach((b, i) => b.classList.toggle("on", i === ESTADO.sugI)); ev.preventDefault();
+});
+sugEl.addEventListener("click", ev => { const b = ev.target.closest("button[data-i]"); if (!b) return; const x = ESTADO.sug[+b.dataset.i]; escolherFiltro(x.pvs, x.pvs.length > 1 ? x.rot.replace(/<[^>]+>/g, "") : "PV " + x.pvs[0]); });
+document.addEventListener("click", ev => { if (!ev.target.closest("#p360Busca")) sugEl.hidden = true; });
+pedEl.addEventListener("click", ev => {
+  if (ev.target.closest("#p360LimparBusca")) { limparFiltro(); return; }
+  const a = ev.target.closest("a[data-area]"); if (a) abrirModal(a.dataset.area);
+});
+
+/* ------------------------------------------------------------------ setas de fluxo (liga/desliga) e modo TV */
+const btnFluxo = document.getElementById("p360Fluxo"), btnTv = document.getElementById("p360Tv"), raiz = document.getElementById("p360Raiz");
+let fluxoOn = true; try { fluxoOn = localStorage.getItem("planta360Fluxo") !== "0"; } catch (e) {}
+function aplicarFluxoBtn() { btnFluxo.classList.toggle("active", fluxoOn); mostrarFluxos(fluxoOn); }
+btnFluxo.addEventListener("click", () => { fluxoOn = !fluxoOn; try { localStorage.setItem("planta360Fluxo", fluxoOn ? "1" : "0"); } catch (e) {} aplicarFluxoBtn(); });
+
+/* Modo TV: tela cheia, rótulos maiores e rodízio automático (a cada 8 s) pelas áreas críticas e em atenção, mostrando os KPIs de cada uma */
+function sequenciaTv() {
+  const as = Object.values(ESTADO.dados).filter(a => a.status !== "sem_dados");
+  const crit = as.filter(a => a.status === "critico").sort((x, y) => y.pct_atraso - x.pct_atraso), aten = as.filter(a => a.status === "atencao");
+  const lista = crit.concat(aten); return (lista.length ? lista : as).map(a => a.id);
+}
+function passoTv() {
+  if (!ESTADO.tv) return;
+  if (ESTADO.modal || ESTADO.filtro) return;                      // não atrapalha quem está olhando uma janela ou um pedido
+  const seq = sequenciaTv(); if (!seq.length) return;
+  ESTADO.tvI = ((ESTADO.tvI ?? -1) + 1) % seq.length; ESTADO.foco = seq[ESTADO.tvI];
+  pintarRotulos(); agendarTip();
+}
+function entrarTv() {
+  ESTADO.tv = true; raiz.classList.add("tv"); btnTv.classList.add("active"); btnTv.textContent = "✕ Sair do modo TV";
+  if (raiz.requestFullscreen && !document.fullscreenElement) raiz.requestFullscreen().then(() => { ESTADO.tvFs = true; }).catch(() => {});
+  ESTADO.tvI = -1; passoTv(); clearInterval(ESTADO.tvT); ESTADO.tvT = setInterval(passoTv, 8000);
+  setTimeout(() => cena.pronta && ajustar(), 200);
+}
+function sairTv() {
+  ESTADO.tv = false; ESTADO.foco = null; ESTADO.tvFs = false; clearInterval(ESTADO.tvT);
+  raiz.classList.remove("tv"); btnTv.classList.remove("active"); btnTv.textContent = "📺 Modo TV";
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  pintarRotulos(); agendarTip(); setTimeout(() => cena.pronta && ajustar(), 200);
+}
+btnTv.addEventListener("click", () => (ESTADO.tv ? sairTv() : entrarTv()));
+document.addEventListener("fullscreenchange", () => { if (ESTADO.tv && ESTADO.tvFs && !document.fullscreenElement) sairTv(); });
+
 aplicarDados(CFG.dados);
 let visao = "3d"; try { visao = localStorage.getItem("planta360Visao") || "3d"; } catch (e) {}
 if (!webglOk()) {
@@ -561,7 +770,7 @@ if (!webglOk()) {
   document.querySelector('[data-visao="3d"]').style.display = "none";
   trocarVisao("lista");
 } else {
-  try { montarCena(); trocarVisao(visao === "lista" ? "lista" : "3d"); }
+  try { montarCena(); aplicarFluxoBtn(); atualizarCena(); trocarVisao(visao === "lista" ? "lista" : "3d"); }
   catch (e) { console.error(e); document.getElementById("p360SemWebgl").style.display = ""; trocarVisao("lista"); }
 }
 setInterval(() => { if (!document.hidden && !ESTADO.modal) recarregar(false); }, 60000);   // só atualiza sozinho com o mapa/lista à vista; com a janela de detalhes aberta, a tela fica parada

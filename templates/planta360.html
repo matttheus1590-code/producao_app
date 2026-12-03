@@ -27,6 +27,50 @@
   @keyframes p360pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(224,59,59,.6); } 50% { box-shadow: 0 0 0 5px rgba(224,59,59,0); } }
   @media (prefers-reduced-motion: reduce) { .p360-label.st-critico .p360-dot { animation: none; } }
 
+  /* barra de resumo geral */
+  .p360-resumo { display: flex; flex-wrap: wrap; gap: .5rem; padding: .5rem 1rem; background: #f6f9fd; border-bottom: 1px solid #e6ecf4; }
+  .p360-rs { display: flex; flex-direction: column; min-width: 128px; padding: .3rem .7rem; border-radius: 10px; background: #fff; border: 1px solid #dbe3ee; }
+  .p360-rs b { font-size: 1.05rem; line-height: 1.2; color: #0f172a; } .p360-rs span { font-size: .68rem; color: #64748b; text-transform: uppercase; letter-spacing: .02em; }
+  .p360-rs.t-ruim { background: #fff1ef; border-color: #f4b6b0; } .p360-rs.t-ruim b { color: #b42318; }
+  .p360-rs.t-atencao { background: #fff9e3; border-color: #f2dd8a; } .p360-rs.t-atencao b { color: #8a5a00; }
+  .p360-rs.t-bom { background: #effbf3; border-color: #b7e6c5; } .p360-rs.t-bom b { color: #1c6b3e; }
+  /* busca por PV / cliente */
+  .p360-busca-box { position: relative; flex: 1 1 220px; max-width: 340px; }
+  .p360-busca-box input { width: 100%; font-size: .82rem; padding: .3rem .6rem; border: 1px solid #cbd5e1; border-radius: 999px; background: #fff; }
+  .p360-sug { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; box-shadow: 0 10px 30px rgba(15,35,70,.2); max-height: 300px; overflow: auto; min-width: 280px; }
+  .p360-sug[hidden] { display: none; }
+  .p360-sug button { display: block; width: 100%; text-align: left; border: 0; background: none; padding: .4rem .7rem; font-size: .8rem; color: #334155; border-bottom: 1px solid #f1f5f9; }
+  .p360-sug button:hover, .p360-sug button.on { background: #eef4ff; } .p360-sug b { color: #16305c; }
+  .p360-pedido { position: absolute; left: 12px; top: 12px; z-index: 6; width: min(360px, calc(100% - 24px)); max-height: 60%; overflow: auto; background: rgba(255,255,255,.94); border: 1px solid #b8c7e0; border-radius: 12px; box-shadow: 0 8px 24px rgba(15,35,70,.22); padding: .55rem .7rem; font-size: .78rem; }
+  .p360-pedido[hidden] { display: none; }
+  .p360-pedido h4 { margin: 0 0 .3rem; font-size: .82rem; color: #16305c; display: flex; justify-content: space-between; gap: .5rem; } .p360-pedido h4 button { border: 0; background: none; font-size: .9rem; color: #64748b; }
+  .p360-pedido .pv { font-weight: 700; color: #16305c; margin-top: .35rem; } .p360-pedido .pv span { font-weight: 500; color: #64748b; }
+  .p360-pedido a { display: flex; gap: .35rem; padding: .18rem .3rem; border-radius: 6px; color: #334155; text-decoration: none; cursor: pointer; } .p360-pedido a:hover { background: #eef4ff; }
+  .p360-pedido a.r-atrasado { color: #b42318; font-weight: 600; } .p360-pedido a.r-risco { color: #8a5a00; font-weight: 600; } .p360-pedido a.r-liberado { color: #0b6b2f; }
+  .p360-label.apagado { opacity: .32; } .p360-label.acesa { box-shadow: 0 0 0 3px #1f5fbf, 0 4px 14px rgba(15,35,70,.3); z-index: 4; }
+  /* contador de atrasados no rótulo */
+  .p360-cont { display: none; background: #e03b3b; color: #fff; border-radius: 999px; padding: 0 .38rem; font-size: .66rem; line-height: 1.35; }
+  .p360-label.tem-atraso .p360-cont { display: inline-block; }
+  .p360-label.piscou { animation: p360flash 0.55s ease-in-out 5; }
+  @keyframes p360flash { 0%,100% { transform-origin: center; filter: none; } 50% { filter: drop-shadow(0 0 8px #e03b3b) brightness(1.15); } }
+  /* plaquinha translúcida de KPIs (passar o mouse / modo TV) */
+  .p360-tip { position: absolute; z-index: 5; pointer-events: none; min-width: 230px; max-width: 300px; padding: .55rem .7rem; border-radius: 12px; background: rgba(255,255,255,.80); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); border: 1px solid rgba(100,125,170,.35); box-shadow: 0 8px 26px rgba(15,35,70,.22); opacity: 0; transform: translateY(4px); transition: opacity .18s, transform .18s; }
+  .p360-tip.on { opacity: 1; transform: none; } .p360-tip[hidden] { display: none; }
+  .p360-tip h5 { margin: 0 0 .35rem; font-size: .82rem; font-weight: 700; color: #16305c; display: flex; align-items: center; gap: .4rem; }
+  .p360-tip .k { display: flex; justify-content: space-between; gap: .8rem; font-size: .76rem; padding: .14rem 0; border-bottom: 1px dashed rgba(100,125,170,.25); color: #475569; }
+  .p360-tip .k:last-child { border-bottom: 0; } .p360-tip .k b { color: #0f172a; white-space: nowrap; }
+  .p360-tip .k.t-ruim b { color: #c62828; } .p360-tip .k.t-atencao b { color: #9a6200; } .p360-tip .k.t-bom b { color: #1c7a47; }
+  .p360-tip .mais { font-size: .66rem; color: #64748b; margin-top: .3rem; }
+  .p360-toast { position: absolute; z-index: 7; right: 12px; top: 12px; max-width: min(360px, calc(100% - 24px)); background: rgba(143,29,20,.92); color: #fff; font-size: .8rem; font-weight: 600; padding: .5rem .8rem; border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.25); }
+  .p360-toast[hidden] { display: none; }
+  /* modo TV */
+  .p360-raiz.tv .p360-dica, .p360-raiz.tv .p360-rodape, .p360-raiz.tv .p360-sub, .p360-raiz.tv #p360Busca, .p360-raiz.tv #p360Reset, .p360-raiz.tv #p360Atualizar { display: none; }
+  .p360-raiz.tv .p360-label { font-size: .95rem; padding: .25rem .8rem .25rem .6rem; } .p360-raiz.tv .p360-cont { font-size: .85rem; }
+  .p360-raiz.tv .p360-rs b { font-size: 1.5rem; } .p360-raiz.tv .p360-rs span { font-size: .8rem; }
+  .p360-raiz.tv .p360-tip { min-width: 300px; max-width: 380px; padding: .8rem 1rem; } .p360-raiz.tv .p360-tip .k { font-size: 1rem; } .p360-raiz.tv .p360-tip h5 { font-size: 1.1rem; }
+  .p360-raiz.tv .p360-titulo { font-size: 1.5rem; }
+  #p360Fluxo.active, #p360Tv.active { background: #1f5fbf; color: #fff; border-color: #1f5fbf; }
+  @media (max-width: 768px) { .p360-resumo { padding: .4rem .6rem; gap: .35rem; } .p360-rs { min-width: 132px; flex: none; } .p360-resumo { flex-wrap: nowrap; overflow-x: auto; } .p360-rs span { white-space: nowrap; } .p360-sub { display: none; } .p360-topo { padding: .5rem .7rem; gap: .4rem .6rem; } .p360-busca-box { max-width: none; flex-basis: 100%; } .p360-tip { display: none; } }
   /* janela centralizada (abre ao clicar numa área) */
   .p360-modal { position: fixed; inset: 0; z-index: 1080; background: rgba(15,30,55,.55); display: flex; align-items: center; justify-content: center; padding: 16px; backdrop-filter: blur(2px); }
   .p360-modal[hidden] { display: none; }
@@ -155,11 +199,17 @@
       <span class="p360-chip"><i style="background:#e03b3b"></i>Crítico <b id="p360CntCritico">0</b></span>
       <span class="p360-chip" id="p360ChipSemDados" style="display:none"><i style="background:#8b97a8"></i>Sem dados <b id="p360CntSemDados">0</b></span>
     </div>
+    <div class="p360-busca-box" id="p360Busca">
+      <input type="search" id="p360Q" placeholder="🔎 Buscar PV ou cliente..." autocomplete="off" aria-label="Buscar pedido por PV ou cliente">
+      <div class="p360-sug" id="p360Sug" hidden></div>
+    </div>
     <div class="p360-ctrl">
       <div class="btn-group" role="group" aria-label="Modo de visualização">
         <button type="button" class="btn btn-outline-primary active" data-visao="3d">3D</button>
         <button type="button" class="btn btn-outline-primary" data-visao="lista">Lista</button>
       </div>
+      <button type="button" class="btn btn-outline-secondary active" id="p360Fluxo" title="Mostrar/ocultar as setas do fluxo de produção">➜ Fluxo</button>
+      <button type="button" class="btn btn-outline-secondary" id="p360Tv" title="Modo TV: tela cheia com rodízio automático das áreas críticas">📺 Modo TV</button>
       <button type="button" class="btn btn-outline-secondary" id="p360Reset" title="Voltar a câmera ao enquadramento inicial">⟲ Reenquadrar</button>
       <button type="button" class="btn btn-outline-secondary" id="p360Tela" title="Tela cheia">⛶</button>
       <button type="button" class="btn btn-outline-secondary" id="p360Atualizar" title="Recalcular agora">↻</button>
@@ -167,13 +217,18 @@
     </div>
   </div>
 
+  <div class="p360-resumo" id="p360Resumo"></div>
+
   <p class="p360-aviso" id="p360SemWebgl" style="display:none">Seu navegador/aparelho não conseguiu abrir a visão 3D. Use a visão em lista abaixo — ela leva aos mesmos módulos.</p>
 
   <div id="p360Cena">
     <div class="p360-stage" id="p360Stage">
       <div class="p360-canvas"></div>
       <div class="p360-labels"></div>
-      <div class="p360-dica">Arraste para girar · roda do mouse para zoom · botão direito para mover · clique numa área para abrir a janela de detalhes e riscos</div>
+      <div class="p360-tip" id="p360Tip" hidden></div>
+      <div class="p360-pedido" id="p360Pedido" hidden></div>
+      <div class="p360-toast" id="p360Toast" hidden></div>
+      <div class="p360-dica">Arraste para girar · roda do mouse para zoom · passe o mouse numa área para ver os KPIs · clique para abrir a janela de detalhes e riscos</div>
     </div>
   </div>
   <div class="p360-lista" id="p360Lista" style="display:none"></div>

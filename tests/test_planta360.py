@@ -192,3 +192,37 @@ def test_expedicao_kanban_e_saidas_de_7_dias(app):
         dias = tipos["saidas"]["dias"]
         assert [x["rotulo"] for x in dias[:3]] == ["Hoje", "Ontem", "Anteontem"] and len(dias) == 7
         assert sum(x["n"] for x in dias) >= 0
+
+
+def test_kpis_resumo_e_busca_no_json(app):
+    from datetime import date, timedelta
+    from models import ItemPedido, Pedido, db
+    import app as appmod
+    with app.app_context():
+        p = Pedido(pedido_venda="PVBUSCA", cliente="CLIENTE BUSCA", data_cliente=date.today() + timedelta(days=30))
+        db.session.add(p)
+        p.itens.append(ItemPedido(descricao_produto="X", quantidade=3, estacao="PU", status_producao="PENDENTE", liberacao_prevista=date.today() - timedelta(days=2)))
+        db.session.commit()
+        with app.test_request_context("/"):
+            d = appmod._planta360_dados(forcar=True)
+    por_id = {a["id"]: a for a in d["areas"]}
+    for a in d["areas"]:
+        if a["status"] != "sem_dados":
+            assert a["kpis"] and all({"rot", "valor", "tom"} <= set(k) for k in a["kpis"]), a["id"]
+    pu = {k["rot"]: k for k in por_id["pu"]["kpis"]}
+    assert int(pu["Na fila"]["valor"]) >= 1 and pu["Atrasados"]["tom"] == "ruim" and int(pu["Mais atrasado há"]["valor"].split()[0]) >= 2
+    assert "Lead time do mês" in pu and "Lead time médio do ano" in pu
+    assert any(k["rot"].startswith("Projeção") for k in por_id["pcp"]["kpis"])
+    assert {"Parados na expedição", "Saíram hoje", "Saíram em 7 dias"} <= {k["rot"] for k in por_id["expedicao"]["kpis"]}
+    assert [c["rot"] for c in d["resumo"]][:2] == ["Itens atrasados (estações)", "Parados na expedição"]
+    e = next(x for x in d["busca"] if x["pv"] == "PVBUSCA")
+    assert e["cliente"] == "CLIENTE BUSCA" and e["onde"][0]["area"] == "pu" and e["onde"][0]["r"] == "atrasado"
+
+
+def test_pagina_traz_controles_novos(app):
+    c = app.test_client(); entrar(c, "t_admin")
+    h = c.get("/planta-360").get_data(as_text=True)
+    for ident in ("p360Resumo", "p360Q", "p360Tv", "p360Fluxo", "p360Tip", "p360Pedido"):
+        assert ident in h, ident
+    js = c.get("/static/js/planta360.js").get_data(as_text=True)
+    assert "FLUXOS" in js and "passoTv" in js and "avisarPiora" in js
