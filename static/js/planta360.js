@@ -466,7 +466,7 @@ function abrirModal(id) {
   modal.hidden = false; ESTADO.modal = id; document.documentElement.classList.add("p360-sem-rolagem");
   modalCaixa.focus({ preventScroll: true });
 }
-function fecharModal() { modal.hidden = true; ESTADO.modal = null; modalCaixa.classList.remove("expandida"); document.getElementById("p360ModalExpandir").textContent = "⤢ Expandir"; document.documentElement.classList.remove("p360-sem-rolagem"); }
+function fecharModal() { modal.hidden = true; ESTADO.modal = null; if (ESTADO.pendente) { const j = ESTADO.pendente; ESTADO.pendente = null; aplicarDados(j); } modalCaixa.classList.remove("expandida"); document.getElementById("p360ModalExpandir").textContent = "⤢ Expandir"; document.documentElement.classList.remove("p360-sem-rolagem"); }
 document.getElementById("p360ModalFechar").addEventListener("click", fecharModal);
 modal.addEventListener("click", ev => { if (ev.target === modal) fecharModal(); });
 document.addEventListener("keydown", ev => { if (ev.key === "Escape" && ESTADO.modal) fecharModal(); });
@@ -550,7 +550,7 @@ document.getElementById("p360Reset").addEventListener("click", () => resetarCame
 document.getElementById("p360Tela").addEventListener("click", () => { const el = document.getElementById("p360Raiz"); if (document.fullscreenElement) document.exitFullscreen(); else if (el.requestFullscreen) el.requestFullscreen(); });
 document.addEventListener("fullscreenchange", () => setTimeout(() => cena.pronta && ajustar(), 100));
 async function recarregar(forcar) {
-  try { const r = await fetch(CFG.urlStatus + (forcar ? "?forcar=1" : ""), { headers: { "X-Requested-With": "fetch" } }); if (r.ok) aplicarDados(await r.json()); } catch (e) {}
+  try { const r = await fetch(CFG.urlStatus + (forcar ? "?forcar=1" : ""), { headers: { "X-Requested-With": "fetch" } }); if (r.ok) { const j = await r.json(); if (ESTADO.modal) ESTADO.pendente = j; else aplicarDados(j); } } catch (e) {}   // janela aberta: não mexe na tela (guarda e aplica ao fechar)
 }
 document.getElementById("p360Atualizar").addEventListener("click", () => recarregar(true));
 
@@ -564,4 +564,4 @@ if (!webglOk()) {
   try { montarCena(); trocarVisao(visao === "lista" ? "lista" : "3d"); }
   catch (e) { console.error(e); document.getElementById("p360SemWebgl").style.display = ""; trocarVisao("lista"); }
 }
-setInterval(() => { if (!document.hidden) recarregar(false); }, 60000);
+setInterval(() => { if (!document.hidden && !ESTADO.modal) recarregar(false); }, 60000);   // só atualiza sozinho com o mapa/lista à vista; com a janela de detalhes aberta, a tela fica parada
