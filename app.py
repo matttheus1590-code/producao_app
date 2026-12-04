@@ -13639,23 +13639,80 @@ class _LinhaListagemGeral:
         return self.item.semaforo
 
 
-def _grupos_impressao_listagem(linhas, agrupar):
-    """Agrupamento opcional da folha de impressão da Listagem Geral: devolve [{titulo, linhas, itens, valor}] na ordem da tela."""
-    if not agrupar:
-        return [{"titulo": "", "linhas": linhas, "itens": len(linhas), "valor": sum(l.venda_total or 0 for l in linhas)}]
+_STATUS_CHAO_IMPRESSAO = {"PENDENTE": ("Na fila", "fila"), "ANDAMENTO": ("Em produção", "prod"), "EM TRATATIVA": ("Em tratativa", "trat"),
+                          "FINALIZADO": ("Finalizado", "fim")}
+
+
+def _periodo_semana_pcp(rotulo):
+    """Período de calendário de uma semana do planejamento PCP ("SEMANA 03 / DEZ / 2026" -> "13/12 – 19/12"); "" se o rótulo não tiver o padrão."""
+    try:
+        fim = _fim_semana_pcp(rotulo)
+        chave = _chave_semana_pcp(rotulo)
+        if not fim or not chave or chave[0] == 9999:
+            return ""
+        num = chave[2]
+        ini = fim - timedelta(days=6)
+        if num > 1:
+            ant = _fim_semana_pcp(re.sub(r"SEMANA\s*\d+", f"SEMANA {num - 1:02d}", rotulo, flags=re.I))
+            if ant:
+                ini = ant + timedelta(days=1)
+        return f"{ini:%d/%m} – {fim:%d/%m}"
+    except Exception:
+        return ""
+
+
+def _item_impressao(l, hoje):
+    """Uma linha da folha de impressão (chão de fábrica): produto, quantidade, situação e prazo — SEM valores de venda."""
+    cl = planta360.classe_prazo(l.liberacao_prevista, l.data_cliente, hoje, concluido=bool(l.liberacao_real))
+    st_txt, st_cls = _STATUS_CHAO_IMPRESSAO.get(l.status_producao, (l.status_producao or "—", "fila"))
+    sem = l.planejamento_semanal or ""
+    return {"pv": l.pedido_venda, "cliente": l.cliente, "produto": l.descricao_produto, "qtd": l.quantidade, "estacao": rotulo_estacao(l.estacao) if l.estacao else "—",
+            "status": st_txt, "status_cls": st_cls, "lib_prev": l.liberacao_prevista, "lib_real": l.liberacao_real, "entrega": l.data_cliente,
+            "semana": sem, "semana_curta": sem.replace("SEMANA ", "Semana ").split(" / ")[0] if sem else "", "semana_periodo": _periodo_semana_pcp(sem) if sem else "",
+            "r": cl["r"], "m": cl["m"], "d": cl.get("d", 0), "emoji": planta360.EMOJI_CLASSE[cl["r"]]}
+
+
+_ORDEM_RISCO_IMPRESSAO = {"atrasado": 0, "risco": 1, "sem_data": 2, "ok": 3, "liberado": 4}
+
+
+def _grupos_impressao_listagem(linhas, agrupar, hoje=None):
+    """Folha de impressão da Listagem Geral (Bruno, 04/12/2026): grupos [{titulo, pv, cliente, entrega, semanas, r, m, emoji, itens, un, linhas}]
+    na ordem da tela. `agrupar`: "pedido" (padrão) · "semana" · "estacao" · "" (sem agrupar). Nunca leva valores de venda."""
+    hoje = hoje or _hoje_brt()
     def chave(l):
         if agrupar == "semana":
             return l.planejamento_semanal or "Sem planejamento semanal"
         if agrupar == "estacao":
-            return l.estacao or "Sem estação"
-        return f"PV {l.pedido_venda or '—'} · {l.cliente or '—'}"
+            return rotulo_estacao(l.estacao) if l.estacao else "Sem estação"
+        if agrupar == "pedido":
+            return (l.pedido_id,)
+        return ""
     por = {}
     for l in linhas:
         por.setdefault(chave(l), []).append(l)
     itens = list(por.items())
     if agrupar == "semana":
         itens.sort(key=lambda kv: _chave_semana_pcp(kv[0]) or (9999, 99, 0))
-    return [{"titulo": t, "linhas": ls, "itens": len(ls), "valor": sum(l.venda_total or 0 for l in ls)} for t, ls in itens]
+    grupos = []
+    for k, ls in itens:
+        its = [_item_impressao(l, hoje) for l in ls]
+        pior = min(its, key=lambda i: (_ORDEM_RISCO_IMPRESSAO.get(i["r"], 9), -(i["d"] or 0))) if its else None
+        semanas = []
+        for i in its:
+            if i["semana"] and i["semana"] not in [x["rot"] for x in semanas]:
+                semanas.append({"rot": i["semana"], "curto": i["semana_curta"], "periodo": i["semana_periodo"]})
+        entregas = [i["entrega"] for i in its if i["entrega"]]
+        if agrupar == "pedido":
+            titulo = f"PV {ls[0].pedido_venda or '—'}"
+        elif agrupar == "semana":
+            titulo = (k.replace("SEMANA ", "Semana ").split(" / ")[0] + (f" · {_periodo_semana_pcp(k)}" if _periodo_semana_pcp(k) else "")) if k != "Sem planejamento semanal" else k
+        else:
+            titulo = k
+        grupos.append({"titulo": titulo, "pv": ls[0].pedido_venda if agrupar == "pedido" else "", "cliente": ls[0].cliente if agrupar == "pedido" else "",
+                       "entrega": min(entregas) if entregas else None, "semanas": semanas if agrupar == "pedido" else [],
+                       "r": pior["r"] if pior else "ok", "m": pior["m"] if pior else "", "emoji": pior["emoji"] if pior else "",
+                       "itens": len(its), "un": sum(float(i["qtd"] or 0) for i in its), "linhas": its, "cabecalho": bool(agrupar)})
+    return grupos
 
 
 def _linhas_listagem_geral(pedidos, args):
@@ -27143,17 +27200,25 @@ def register_routes(app):
         linhas = _linhas_listagem_geral(query.all(), request.args)
         linhas = _ordenar_com_nulos_no_fim(linhas, SORT_KEYS_LISTAGEM_GERAL[sort], reverse=(dir_ordenacao == "desc"))
         resumo = _calcular_resumo_filtrado(linhas)
-        agrupar = request.args.get("agrupar", "").strip()
-        if agrupar not in ("semana", "pedido", "estacao"):
-            agrupar = ""
-        grupos = _grupos_impressao_listagem(linhas, agrupar)
-        chips, _ = _chips_filtros_listagem(filtros)
-        filtros_txt = [(c["rotulo"].split(" ", 1)[-1], c["valor"]) for c in chips]
+        agrupar = request.args.get("agrupar", "pedido").strip()
+        if agrupar not in ("semana", "pedido", "estacao", "nenhum"):
+            agrupar = "pedido"
         hoje = _hoje_brt()
+        grupos = _grupos_impressao_listagem(linhas, "" if agrupar == "nenhum" else agrupar, hoje)
+        todos = [i for g in grupos for i in g["linhas"]]
+        contagem = {c: sum(1 for i in todos if i["r"] == c) for c in ("atrasado", "risco", "sem_data", "ok", "liberado")}
+        # áreas (estações) que aparecem no relatório, na ordem do cadastro, com a quantidade de itens de cada uma
+        ordem_est = {e: n for n, e in enumerate(ESTACOES)}
+        por_area = {}
+        for l in linhas:
+            por_area[l.estacao or "Sem estação"] = por_area.get(l.estacao or "Sem estação", 0) + 1
+        areas = [(rotulo_estacao(e), n) for e, n in sorted(por_area.items(), key=lambda kv: (ordem_est.get(kv[0], 99), kv[0]))]
+        chips, _ = _chips_filtros_listagem(filtros)
+        filtros_txt = [(c["rotulo"].split(" ", 1)[-1], c["valor"]) for c in chips if c["chave"] != "estacao"]
         return render_template(
-            "listagem_imprimir.html", grupos=grupos, agrupar=agrupar, resumo=resumo, total_itens=len(linhas), filtros_txt=filtros_txt,
-            filtros=filtros, sort=sort, dir_ordenacao=dir_ordenacao, hoje=hoje, agora=datetime.now().strftime("%d/%m/%Y %H:%M"),
-            auto=request.args.get("auto") == "1", args_url={k: v for k, v in request.args.items() if k not in ("agrupar", "auto")},
+            "listagem_imprimir.html", grupos=grupos, agrupar=agrupar, areas=areas, contagem=contagem, filtros_txt=filtros_txt,
+            total_itens=len(linhas), total_pedidos=len({l.pedido_id for l in linhas}), total_un=sum(float(l.quantidade or 0) for l in linhas),
+            hoje=hoje, agora=datetime.now().strftime("%d/%m/%Y %H:%M"), auto=request.args.get("auto") == "1",
         )
 
     @app.route("/pedidos/novo", methods=["GET", "POST"])

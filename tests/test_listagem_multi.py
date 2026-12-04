@@ -53,19 +53,33 @@ def test_tela_tem_seletor_multiplo_e_botao_imprimir(app):
     assert "/listagem/imprimir?" in h and ("estacao=MANDRIL%2CPU" in h or "estacao=MANDRIL,PU" in h)
 
 
-def test_impressao_respeita_filtros_e_agrupa(app):
+def test_impressao_respeita_filtros_agrupa_por_pedido_e_nao_mostra_valor(app):
     _semear(app)
     c = app.test_client(); entrar(c, "t_admin")
     r = c.get("/listagem/imprimir?estacao=MANDRIL,PU&auto=1")
     assert r.status_code == 200
     h = r.get_data(as_text=True)
     assert "MLT1" in h and "MLT2" in h and "MLT3" not in h
-    assert "MANDRIL + PU" in h and "window.print()" in h and "A4 landscape" in h
+    assert "A4 landscape" in h and "window.print()" in h and "logo_4pipe.png" in h
+    # áreas do relatório no topo (nomes de exibição) e agrupamento por pedido (um cartão por PV)
+    assert "Áreas deste relatório" in h and "Pig Mandril" in h and ">PU <" in h
+    assert 'class="pv">PV MLT1' in h and 'class="pv">PV MLT2' in h
+    assert "Entrega ao cliente" in h and "Semana PCP" in h
+    # chão de fábrica: nunca mostra valor de venda
+    assert "R$" not in h and "Valor" not in h and "valor" not in h.lower().replace("valores", "")
     h2 = c.get("/listagem/imprimir?estacao=MANDRIL,PU&agrupar=estacao").get_data(as_text=True)
-    assert 'class="grp"' in h2 and "window.print()" in h2          # botão sempre existe
-    assert "load\", function () { setTimeout" not in h2             # sem auto=1 não abre sozinho
+    assert 'class="pv">Pig Mandril' in h2 and "load\", function () { setTimeout" not in h2   # sem auto=1 não abre sozinho
     h3 = c.get("/listagem/imprimir?agrupar=semana").get_data(as_text=True)
-    assert "Sem planejamento semanal" in h3 or 'class="grp"' in h3
+    assert 'class="grp' in h3 or 'tbody class="grp' in h3
+    h4 = c.get("/listagem/imprimir?agrupar=nenhum&estacao=PU").get_data(as_text=True)
+    assert "MLT2" in h4 and 'class="gh"' not in h4
+
+
+def test_periodo_da_semana_pcp():
+    import app as appmod
+    assert appmod._periodo_semana_pcp("SEMANA 01 / DEZ / 2026") == "29/11 – 05/12"
+    assert appmod._periodo_semana_pcp("SEMANA 03 / DEZ / 2026") == "13/12 – 19/12"
+    assert appmod._periodo_semana_pcp("texto qualquer") == ""
 
 
 def test_impressao_exige_login(app):

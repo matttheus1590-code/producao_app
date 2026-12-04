@@ -3,33 +3,58 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Listagem Geral — impressão</title>
-{# Folha de impressão da Listagem Geral (Bruno, 04/12/2026): mesmos filtros e ordenação da tela, A4 horizontal. #}
-{% macro brl(v) -%}R$ {{ "{:,.2f}".format(v or 0).replace(",", "X").replace(".", ",").replace("X", ".") }}{%- endmacro %}
+<title>Listagem de Produção — {{ areas|map(attribute=0)|join(' + ') or 'Geral' }}</title>
+{# Folha de impressão da Listagem Geral para o CHÃO DE FÁBRICA (Bruno, 04/12/2026): agrupada por pedido, visual e sem valores de venda. #}
 {% macro dt(d) -%}{{ d.strftime('%d/%m/%y') if d else '—' }}{%- endmacro %}
+{% macro un(v) -%}{{ ('%g' % v) if v is not none else '—' }}{%- endmacro %}
 <style>
-  @page { size: A4 landscape; margin: 10mm 8mm 12mm; @bottom-right { content: "Pág. " counter(page) " de " counter(pages); font: 8pt Arial, sans-serif; color: #64748b; } }
+  @page { size: A4 landscape; margin: 9mm 8mm 12mm; @bottom-right { content: "Pág. " counter(page) " de " counter(pages); font: 8pt Arial, sans-serif; color: #64748b; } }
   * { box-sizing: border-box; }
-  body { font-family: Arial, Helvetica, sans-serif; color: #111827; margin: 0; padding: 14px 18px; font-size: 10px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .barra { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: 8px 12px; margin: -14px -18px 12px; background: #eef2f8; border-bottom: 1px solid #cbd5e1; font-size: 13px; position: sticky; top: 0; }
-  .barra button, .barra a, .barra select { font-size: 13px; padding: 5px 12px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; color: #1e293b; text-decoration: none; cursor: pointer; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #111827; margin: 0; padding: 14px 18px; font-size: 12px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .barra { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: 8px 12px; margin: -14px -18px 12px; background: #eef2f8; border-bottom: 1px solid #cbd5e1; font-size: 13px; position: sticky; top: 0; z-index: 5; }
+  .barra button, .barra select { font-size: 13px; padding: 5px 12px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; color: #1e293b; cursor: pointer; }
   .barra .pri { background: #1f5fbf; color: #fff; border-color: #1f5fbf; font-weight: 700; }
-  h1 { font-size: 16px; margin: 0 0 2px; color: #16305c; } .sub { color: #475569; font-size: 10px; margin-bottom: 6px; }
-  .filtros { margin: 4px 0 8px; display: flex; flex-wrap: wrap; gap: 4px; }
-  .filtros span { background: #eef2f8; border: 1px solid #cbd5e1; border-radius: 999px; padding: 1px 8px; font-size: 9.5px; } .filtros b { color: #16305c; }
-  .kpis { display: flex; gap: 8px; margin-bottom: 8px; } .kpis div { border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 10px; } .kpis b { font-size: 12px; display: block; }
-  .kpis small { font-size: 8.5px; color: #64748b; text-transform: uppercase; }
-  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  /* cabeçalho: logo + título + emissão */
+  .topo { display: flex; align-items: center; gap: 18px; padding-bottom: 8px; border-bottom: 3px solid #1f5fbf; }
+  .topo img { height: 52px; width: auto; }
+  .topo h1 { margin: 0; font-size: 21px; color: #16305c; letter-spacing: .01em; } .topo .sub { color: #475569; font-size: 11px; margin-top: 2px; }
+  .topo .emit { margin-left: auto; text-align: right; font-size: 10.5px; color: #475569; }
+  /* áreas do relatório */
+  .areas { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0 6px; }
+  .areas .rot { font-size: 11px; font-weight: 700; color: #475569; text-transform: uppercase; letter-spacing: .04em; }
+  .area { display: inline-flex; align-items: baseline; gap: 6px; background: #16305c; color: #fff; border-radius: 8px; padding: 5px 14px; font-size: 17px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
+  .area small { font-size: 11px; font-weight: 600; color: #bcd0f0; text-transform: none; } .mais { font-size: 20px; font-weight: 800; color: #16305c; }
+  .filtros { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 8px; font-size: 11px; color: #475569; align-items: center; }
+  .filtros span { background: #eef2f8; border: 1px solid #cbd5e1; border-radius: 999px; padding: 1px 9px; } .filtros b { color: #16305c; }
+  /* resumo e legenda */
+  .kpis { display: flex; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+  .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 4px 12px; min-width: 92px; background: #fff; } .kpi b { font-size: 20px; line-height: 1.1; display: block; } .kpi small { font-size: 9.5px; color: #64748b; text-transform: uppercase; letter-spacing: .03em; }
+  .kpi.atrasado { background: #ffe3e0; border-color: #f0a9a2; } .kpi.atrasado b { color: #b42318; }
+  .kpi.risco { background: #fff1b8; border-color: #e9cf6b; } .kpi.risco b { color: #7a5200; }
+  .kpi.liberado { background: #d9f7e3; border-color: #9ad8b2; } .kpi.liberado b { color: #0b6b2f; }
+  .leg { font-size: 11px; color: #475569; margin-bottom: 10px; display: flex; gap: 14px; flex-wrap: wrap; } .leg i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; border: 1px solid rgba(0,0,0,.2); }
+  /* um cartão por pedido */
+  tbody.grp { break-inside: avoid; page-break-inside: avoid; }
+  tr.gh-row td { padding: 0; border-top: 10px solid #fff; break-after: avoid; page-break-after: avoid; }
+  .gh { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; padding: 7px 12px; background: #dbe6f6; color: #16305c; border-radius: 8px 8px 0 0; }
+  .g-atrasado .gh { background: #ffd2cd; color: #8f1d14; } .g-risco .gh { background: #ffeaa0; color: #6b4700; } .g-liberado .gh { background: #c4eed3; color: #0b5a29; }
+  .gh .pv { font-size: 20px; font-weight: 800; } .gh .cli { font-size: 15px; font-weight: 700; flex: 1 1 200px; }
+  .gh .info { font-size: 11.5px; font-weight: 700; display: flex; gap: 12px; flex-wrap: wrap; align-items: center; } .gh .info em { font-style: normal; font-weight: 500; opacity: .85; }
+  .sem { display: inline-block; background: #1f5fbf; color: #fff; border-radius: 6px; padding: 2px 9px; font-size: 12px; font-weight: 800; margin-right: 4px; } .sem small { font-weight: 500; color: #d4e2fb; margin-left: 4px; }
+  .sit { display: inline-block; background: #fff; border-radius: 999px; padding: 2px 10px; font-size: 11.5px; font-weight: 800; border: 1px solid currentColor; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; background: #fff; }
   thead { display: table-header-group; } tr { page-break-inside: avoid; }
-  th { background: #16305c; color: #fff; font-size: 8.5px; text-transform: uppercase; text-align: left; padding: 4px 5px; }
-  td { padding: 3px 5px; border-bottom: 1px solid #e2e8f0; vertical-align: top; overflow-wrap: anywhere; }
-  td.n, th.n { text-align: right; white-space: nowrap; }
-  tr.lib td { background: #d9f7e3; } tr.atr td { background: #ffe3e0; color: #8f1d14; }
-  tr.grp td { background: #dbe6f6; color: #16305c; font-weight: 700; font-size: 10px; border-top: 2px solid #9db4d8; }
-  tr.grp td span { font-weight: 400; color: #475569; margin-left: 10px; }
+  th { background: #f1f5fb; color: #475569; font-size: 9.5px; text-transform: uppercase; text-align: left; padding: 4px 8px; letter-spacing: .03em; border-bottom: 1px solid #cbd5e1; }
+  td { padding: 6px 8px; border-top: 1px solid #e2e8f0; vertical-align: middle; }
+  td.n, th.n { text-align: right; } td.prod { font-weight: 700; font-size: 13px; } td.qtd { font-size: 17px; font-weight: 800; text-align: right; }
+  tr.lib td { background: #e6f9ec; } tr.atr td { background: #fff0ee; } tr.ris td { background: #fff8d6; } tr.sd td { background: #f3f5f8; }
+  tr.atr td:first-child { border-left: 6px solid #e0584f; } tr.ris td:first-child { border-left: 6px solid #e3b400; } tr.lib td:first-child { border-left: 6px solid #35a56a; } tr.sd td:first-child { border-left: 6px solid #aab4c3; } tr.ok td:first-child { border-left: 6px solid #cbd5e1; }
+  .chip { display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: 11px; font-weight: 800; white-space: nowrap; }
+  .st-fila { background: #e2e8f0; color: #334155; } .st-prod { background: #cfe3ff; color: #0f4c9e; } .st-trat { background: #ffe2b8; color: #8a4b00; } .st-fim { background: #bdeccb; color: #0b6b2f; }
+  .pz { font-weight: 700; font-size: 11.5px; } .pz.atrasado { color: #b42318; } .pz.risco { color: #7a5200; } .pz.liberado { color: #0b6b2f; } .pz.sem_data { color: #64748b; }
+  .semcel { font-weight: 700; color: #1f5fbf; } .semcel small { display: block; font-weight: 500; color: #64748b; font-size: 10px; }
   .vazio { text-align: center; color: #64748b; padding: 30px; }
-  .rodape { margin-top: 8px; color: #64748b; font-size: 8.5px; }
-  .leg i { display: inline-block; width: 9px; height: 9px; border: 1px solid #94a3b8; vertical-align: middle; margin: 0 3px 0 8px; }
+  .rodape { margin-top: 8px; color: #64748b; font-size: 9.5px; }
   @media print { .barra { display: none; } body { padding: 0; } }
 </style>
 </head>
@@ -38,57 +63,98 @@
   <button type="button" class="pri" onclick="window.print()">🖨️ Imprimir / salvar em PDF</button>
   <label>Agrupar por:
     <select id="agrupar" onchange="trocar(this.value)">
-      <option value="" {% if not agrupar %}selected{% endif %}>Sem agrupamento (ordem da tela)</option>
+      <option value="pedido" {% if agrupar == 'pedido' %}selected{% endif %}>Pedido (padrão)</option>
       <option value="semana" {% if agrupar == 'semana' %}selected{% endif %}>Semana PCP</option>
-      <option value="pedido" {% if agrupar == 'pedido' %}selected{% endif %}>Pedido</option>
-      <option value="estacao" {% if agrupar == 'estacao' %}selected{% endif %}>Estação</option>
+      <option value="estacao" {% if agrupar == 'estacao' %}selected{% endif %}>Área / estação</option>
+      <option value="nenhum" {% if agrupar == 'nenhum' %}selected{% endif %}>Sem agrupamento</option>
     </select>
   </label>
   <button type="button" onclick="window.close()">Fechar</button>
-  <span style="color:#64748b">Dica: na janela de impressão escolha "Salvar como PDF" para guardar o arquivo.</span>
+  <span style="color:#64748b">Na janela de impressão, escolha "Salvar como PDF" para guardar o arquivo.</span>
 </div>
 
-<h1>Listagem Geral — Gestão da Produção</h1>
-<div class="sub">Emitido em {{ agora }} por {{ current_user.nome or current_user.username }} · {{ total_itens }} iten{{ '' if total_itens == 1 else 's' }} em {{ resumo.total }} pedido{{ '' if resumo.total == 1 else 's' }}</div>
-<div class="filtros">
-  {% for rot, val in filtros_txt %}<span>{{ rot }}{% if val %}: <b>{{ val }}</b>{% endif %}</span>{% else %}<span>Sem filtros — todos os pedidos</span>{% endfor %}
+<div class="topo">
+  <img src="{{ url_for('static', filename='img/logo_4pipe.png') }}" alt="4PIPE Solutions">
+  <div>
+    <h1>Programação de Produção</h1>
+    <div class="sub">{{ total_pedidos }} pedido{{ '' if total_pedidos == 1 else 's' }} · {{ total_itens }} iten{{ '' if total_itens == 1 else 's' }} · {{ un(total_un) }} unidades</div>
+  </div>
+  <div class="emit">Emitido em {{ agora }}<br>por {{ current_user.nome or current_user.username }}</div>
 </div>
+
+<div class="areas">
+  <span class="rot">Áreas deste relatório:</span>
+  {% for nome, n in areas %}{% if not loop.first %}<span class="mais">+</span>{% endif %}<span class="area">{{ nome }} <small>{{ n }} iten{{ '' if n == 1 else 's' }}</small></span>{% else %}<span class="area">Todas as áreas</span>{% endfor %}
+</div>
+{% if filtros_txt %}<div class="filtros">Filtros: {% for rot, val in filtros_txt %}<span>{{ rot }}{% if val %}: <b>{{ val }}</b>{% endif %}</span>{% endfor %}</div>{% endif %}
+
 <div class="kpis">
-  <div><small>Pedidos</small><b>{{ resumo.total }}</b></div>
-  <div><small>Pendentes</small><b>{{ resumo.pendente }}</b></div>
-  <div><small>Em tratativa</small><b>{{ resumo.em_tratativa }}</b></div>
-  <div><small>Em andamento</small><b>{{ resumo.andamento }}</b></div>
-  <div><small>Finalizados</small><b>{{ resumo.finalizado }}</b></div>
-  <div><small>Valor total</small><b>{{ brl(resumo.valor_total) }}</b></div>
+  <div class="kpi"><small>Pedidos</small><b>{{ total_pedidos }}</b></div>
+  <div class="kpi"><small>Itens</small><b>{{ total_itens }}</b></div>
+  <div class="kpi atrasado"><small>🔴 Atrasados</small><b>{{ contagem.atrasado }}</b></div>
+  <div class="kpi risco"><small>🟡 Em risco</small><b>{{ contagem.risco }}</b></div>
+  <div class="kpi"><small>🟢 No prazo</small><b>{{ contagem.ok }}</b></div>
+  <div class="kpi"><small>⚪ Sem data</small><b>{{ contagem.sem_data }}</b></div>
+  <div class="kpi liberado"><small>✅ Liberados</small><b>{{ contagem.liberado }}</b></div>
 </div>
-<div class="leg">Legenda:<i style="background:#d9f7e3"></i>liberado<i style="background:#ffe3e0"></i>liberação prevista vencida</div>
+<div class="leg">
+  <span><i style="background:#ffd2cd"></i>Vermelho = atrasado</span><span><i style="background:#ffeaa0"></i>Amarelo = risco de prazo</span>
+  <span><i style="background:#c4eed3"></i>Verde = liberado</span><span><i style="background:#e2e8f0"></i>Cinza = sem data de liberação</span>
+  <span><b>Semana PCP</b> = semana do planejamento em que o item está programado</span>
+</div>
 
-{% if total_itens %}
+{% set por_pedido = (agrupar == 'pedido') %}
+{% if grupos and grupos[0].linhas %}
 <table>
-  <colgroup><col style="width:5%"><col style="width:11.5%"><col style="width:21.5%"><col style="width:4%"><col style="width:9%"><col style="width:8.5%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:8%"><col style="width:6%"><col style="width:3%"><col style="width:7.5%"></colgroup>
-  <thead><tr><th>Pedido</th><th>Cliente</th><th>Produto</th><th class="n">Qtd</th><th>Estação</th><th>Status</th><th>Entrega cliente</th><th>Lib. prevista</th><th>Lib. real</th><th>Semana PCP</th><th>Frete</th><th>UF</th><th class="n">Valor item</th></tr></thead>
-  <tbody>
+  <colgroup>{% if por_pedido %}<col style="width:31%"><col style="width:6%"><col style="width:12%"><col style="width:10%"><col style="width:10%"><col style="width:11%"><col style="width:20%">
+    {% else %}<col style="width:6%"><col style="width:17%"><col style="width:5%"><col style="width:20%"><col style="width:9%"><col style="width:8%"><col style="width:9%"><col style="width:9%"><col style="width:17%">{% endif %}</colgroup>
+  <thead><tr>
+    {% if por_pedido %}<th>Produto</th><th class="n">Qtd</th><th>Área</th><th>Situação</th><th>Liberação prevista</th><th>Semana PCP</th><th>Prazo</th>
+    {% else %}<th>Pedido</th><th>Cliente</th><th class="n">Qtd</th><th>Produto</th><th>Área</th><th>Situação</th><th>Liberação prevista</th><th>Semana PCP</th><th>Prazo</th>{% endif %}
+  </tr></thead>
   {% for g in grupos %}
-    {% if g.titulo %}<tr class="grp"><td colspan="13">{{ g.titulo }}<span>{{ g.itens }} iten{{ '' if g.itens == 1 else 's' }} · {{ brl(g.valor) }}</span></td></tr>{% endif %}
-    {% for l in g.linhas %}
-    <tr class="{% if l.liberacao_real %}lib{% elif l.liberacao_prevista and l.liberacao_prevista < hoje %}atr{% endif %}">
-      <td>{{ l.pedido_venda or '—' }}</td><td>{{ l.cliente or '—' }}</td><td>{{ l.descricao_produto }}</td>
-      <td class="n">{{ ('%g' % l.quantidade) if l.quantidade is not none else '—' }}</td><td>{{ l.estacao or '—' }}</td><td>{{ l.status_producao or '—' }}</td>
-      <td>{{ dt(l.data_cliente) }}</td><td>{{ dt(l.liberacao_prevista) }}</td><td>{{ dt(l.liberacao_real) }}</td>
-      <td>{{ (l.planejamento_semanal or '—')|replace('SEMANA ', 'S')|replace(' / ', '/') }}</td><td>{{ l.frete or '—' }}</td><td>{{ l.estado or '—' }}</td><td class="n">{{ brl(l.venda_total) }}</td>
+  <tbody class="grp g-{{ g.r }}">
+    {% if g.cabecalho %}
+    <tr class="gh-row"><td colspan="{{ 7 if por_pedido else 9 }}"><div class="gh">
+      {% if g.pv %}
+        <span class="pv">PV {{ g.pv }}</span><span class="cli">{{ g.cliente or '—' }}</span>
+        <span class="info">
+          <span>📅 Entrega ao cliente: {{ dt(g.entrega) }}</span>
+          <span>{% for s in g.semanas %}<span class="sem">{{ s.curto }}{% if s.periodo %}<small>{{ s.periodo }}</small>{% endif %}</span>{% else %}<em>sem semana PCP</em>{% endfor %}</span>
+          <span>{{ g.itens }} iten{{ '' if g.itens == 1 else 's' }} · {{ un(g.un) }} un</span>
+          <span class="sit">{{ g.emoji }} {{ g.m }}</span>
+        </span>
+      {% else %}
+        <span class="pv">{{ g.titulo }}</span>
+        <span class="info"><span>{{ g.itens }} iten{{ '' if g.itens == 1 else 's' }} · {{ un(g.un) }} un</span><span class="sit">{{ g.emoji }} {{ g.m }}</span></span>
+      {% endif %}
+    </div></td></tr>
+    {% endif %}
+    {% for i in g.linhas %}
+    <tr class="{{ {'liberado':'lib','atrasado':'atr','risco':'ris','sem_data':'sd','ok':'ok'}[i.r] }}">
+      {% if por_pedido %}
+        <td class="prod">{{ i.produto }}</td><td class="qtd">{{ un(i.qtd) }}</td><td>{{ i.estacao }}</td>
+        <td><span class="chip st-{{ i.status_cls }}">{{ i.status }}</span></td><td>{{ dt(i.lib_prev) }}{% if i.lib_real %}<br><small style="color:#0b6b2f;font-weight:700">liberado {{ dt(i.lib_real) }}</small>{% endif %}</td>
+        <td class="semcel">{{ i.semana_curta or '—' }}{% if i.semana_periodo %}<small>{{ i.semana_periodo }}</small>{% endif %}</td>
+        <td><span class="pz {{ i.r }}">{{ i.emoji }} {{ i.m }}</span></td>
+      {% else %}
+        <td class="prod">{{ i.pv or '—' }}</td><td>{{ i.cliente or '—' }}</td><td class="qtd">{{ un(i.qtd) }}</td><td class="prod">{{ i.produto }}</td><td>{{ i.estacao }}</td>
+        <td><span class="chip st-{{ i.status_cls }}">{{ i.status }}</span></td><td>{{ dt(i.lib_prev) }}</td>
+        <td class="semcel">{{ i.semana_curta or '—' }}{% if i.semana_periodo %}<small>{{ i.semana_periodo }}</small>{% endif %}</td><td><span class="pz {{ i.r }}">{{ i.emoji }} {{ i.m }}</span></td>
+      {% endif %}
     </tr>
     {% endfor %}
-  {% endfor %}
   </tbody>
+  {% endfor %}
 </table>
 {% else %}
 <div class="vazio">Nenhum item encontrado com os filtros atuais.</div>
 {% endif %}
-<div class="rodape">Fonte: Listagem Geral do sistema · valores e datas conforme o cadastro no momento da emissão.</div>
+<div class="rodape">Fonte: Listagem Geral do sistema · datas conforme o cadastro no momento da emissão.</div>
 
 <script>
-function trocar(v) { var u = new URL(location.href); if (v) u.searchParams.set("agrupar", v); else u.searchParams.delete("agrupar"); u.searchParams.delete("auto"); location.href = u.toString(); }
-{% if auto %}window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 400); });{% endif %}
+function trocar(v) { var u = new URL(location.href); u.searchParams.set("agrupar", v); u.searchParams.delete("auto"); location.href = u.toString(); }
+{% if auto %}window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 500); });{% endif %}
 </script>
 </body>
 </html>
