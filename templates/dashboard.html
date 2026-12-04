@@ -61,6 +61,21 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
 </a>
 {% endmacro %}
 
+{# Seletor de múltipla escolha (Bruno, 04/12/2026: "mandril + pu", "sudeste e sul"): o valor vai num único campo, separado por vírgula. #}
+{% macro multi(nome, rotulo_todos, opcoes, atual) %}
+{% set sel = (atual or '').split(',') %}
+<div class="dropdown ms-multi" data-ms data-todos="{{ rotulo_todos }}">
+  <button type="button" class="form-select form-select-sm text-start ms-btn" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false"><span class="ms-txt">{{ rotulo_todos }}</span></button>
+  <div class="dropdown-menu ms-menu p-2">
+    <div class="ms-acoes"><button type="button" class="btn btn-link btn-sm p-0" data-ms-todos>Marcar todas</button><button type="button" class="btn btn-link btn-sm p-0" data-ms-limpar>Limpar</button></div>
+    {% for o in opcoes %}
+    <label class="ms-op"><input type="checkbox" class="form-check-input ms-chk" value="{{ o }}" {% if o in sel %}checked{% endif %}> <span>{{ o }}</span></label>
+    {% endfor %}
+  </div>
+  <input type="hidden" name="{{ nome }}" value="{{ atual or '' }}">
+</div>
+{% endmacro %}
+
 {# ---------- 1. Barra de filtros/busca — no topo de tudo (pedido 23/10/2026) ---------- #}
 <form id="formFiltrosListagem" class="filtros-barra mb-3" method="get">
   {# Quadrante "Sem planejamento PCP" não tem campo próprio no formulário
@@ -83,30 +98,15 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
     </div>
     <div class="col-6 col-lg">
       <label class="form-label small text-muted mb-1">📌 Status</label>
-      <select class="form-select form-select-sm" name="status">
-        <option value="">Todos</option>
-        {% for s in STATUS_OPCOES %}
-          <option value="{{ s }}" {% if filtros.status == s %}selected{% endif %}>{{ s }}</option>
-        {% endfor %}
-      </select>
+      {{ multi('status', 'Todos', STATUS_OPCOES, filtros.status) }}
     </div>
     <div class="col-6 col-lg">
       <label class="form-label small text-muted mb-1">🏭 Estação</label>
-      <select class="form-select form-select-sm" name="estacao">
-        <option value="">Todas</option>
-        {% for e in ESTACOES %}
-          <option value="{{ e }}" {% if filtros.estacao == e %}selected{% endif %}>{{ e }}</option>
-        {% endfor %}
-      </select>
+      {{ multi('estacao', 'Todas', ESTACOES, filtros.estacao) }}
     </div>
     <div class="col-6 col-lg">
       <label class="form-label small text-muted mb-1">🗺️ Região</label>
-      <select class="form-select form-select-sm" name="regiao">
-        <option value="">Todas</option>
-        {% for r in REGIOES_OPCOES %}
-          <option value="{{ r }}" {% if filtros.regiao == r %}selected{% endif %}>{{ r }}</option>
-        {% endfor %}
-      </select>
+      {{ multi('regiao', 'Todas', REGIOES_OPCOES, filtros.regiao) }}
     </div>
     <div class="col-12 col-lg-auto d-flex gap-1">
       <button class="btn btn-primary btn-sm" type="submit" title="Aplicar filtros"><i class="bi bi-search"></i> Filtrar</button>
@@ -259,6 +259,9 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
     </a>
     <a href="{{ url_for('relatorio_listagem_xlsx', **filtros) }}" class="btn btn-outline-secondary btn-sm">
       <i class="bi bi-file-earmark-excel"></i> Excel
+    </a>
+    <a href="{{ url_for('listagem_imprimir', auto=1, **filtros_paginacao) }}" target="_blank" rel="noopener" class="btn btn-outline-dark btn-sm" title="Imprime (ou salva em PDF) a listagem exatamente como está agora: mesmos filtros e mesma ordenação">
+      <i class="bi bi-printer"></i> Imprimir
     </a>
     <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalRelatorioSemanalPCP">
       <i class="bi bi-file-earmark-pdf"></i> Emitir relatório
@@ -535,6 +538,15 @@ document.addEventListener("click", function (ev) {
 {% if current_user.role in ('ADMIN', 'PCP', 'LIDER') %}
 {# Janela "Finalizar" (Bruno, 26/11/2026): baixa do pedido (liberação efetiva, padrão PCP) + autorização de faturamento (documento impresso para a expedição). #}
 <style>
+.ms-multi { position: relative; }
+.ms-btn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-btn.ms-ativo { border-color: #0d6efd; background-color: #eef4ff; font-weight: 600; }
+.ms-menu { min-width: 100%; max-height: 340px; overflow-y: auto; font-size: .85rem; }
+.ms-acoes { display: flex; justify-content: space-between; gap: .8rem; padding: 0 .2rem .35rem; border-bottom: 1px solid #e5eaf2; margin-bottom: .3rem; }
+.ms-op { display: flex; align-items: center; gap: .5rem; padding: .22rem .3rem; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.ms-op:hover { background: #eef4ff; }
+</style>
+<style>
   .baixa-sec { border: 1px solid #dfe5ee; border-radius: .6rem; padding: .8rem .9rem; margin-bottom: .8rem; background: #fbfcfe; }
   .baixa-sec-tit { font-weight: 800; color: #1b2a4a; margin-bottom: .55rem; font-size: .95rem; }
   .baixa-passo { display: inline-flex; align-items: center; justify-content: center; width: 1.4rem; height: 1.4rem; border-radius: 50%; background: #009c3b; color: #fff; font-size: .78rem; margin-right: .4rem; }
@@ -776,7 +788,7 @@ document.addEventListener("click", function (ev) {
 (function() {
   const f = document.getElementById("formFiltrosListagem");
   if (!f) return;
-  f.querySelectorAll("select, input[type=date], input[type=month], input[type=checkbox]").forEach(function(el) {
+  f.querySelectorAll("select, input[type=date], input[type=month], input[type=checkbox]:not(.ms-chk)").forEach(function(el) {
     el.addEventListener("change", function() { f.requestSubmit(); });
   });
 })();
@@ -874,6 +886,28 @@ document.addEventListener("click", function (ev) {
   if (btnReset) {
     btnReset.addEventListener("click", redefinirLarguras);
   }
+})();
+</script>
+<script>
+/* Seletor de múltipla escolha dos filtros (Estação, Status, Região): marca vários e grava tudo no campo oculto, separado por vírgula. */
+(function () {
+  document.querySelectorAll("[data-ms]").forEach(function (box) {
+    var hid = box.querySelector("input[type=hidden]"), txt = box.querySelector(".ms-txt"), btn = box.querySelector(".ms-btn");
+    var chks = box.querySelectorAll(".ms-chk");
+    function atualizar() {
+      var v = Array.prototype.filter.call(chks, function (c) { return c.checked; }).map(function (c) { return c.value; });
+      hid.value = v.join(",");
+      var t = v.length === 0 ? box.dataset.todos : (v.length <= 2 ? v.join(" + ") : v.length + " selecionadas");
+      txt.textContent = t; btn.title = v.join(" + "); btn.classList.toggle("ms-ativo", v.length > 0);
+    }
+    var alterado = false;
+    chks.forEach(function (c) { c.addEventListener("change", function () { alterado = true; atualizar(); }); });
+    box.querySelector("[data-ms-todos]").addEventListener("click", function () { chks.forEach(function (c) { c.checked = true; }); alterado = true; atualizar(); });
+    box.querySelector("[data-ms-limpar]").addEventListener("click", function () { chks.forEach(function (c) { c.checked = false; }); alterado = true; atualizar(); });
+    // aplica o filtro ao fechar a lista (depois de marcar quantas opções quiser)
+    box.addEventListener("hidden.bs.dropdown", function () { if (alterado) { alterado = false; var f = box.closest("form"); if (f) f.requestSubmit(); } });
+    atualizar();
+  });
 })();
 </script>
 {% endblock %}

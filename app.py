@@ -13082,6 +13082,17 @@ def _gerar_pdf_espelho_pedido(pedido):
     return resposta
 
 
+def _lista_filtro(valor):
+    """Filtros de múltipla escolha da Listagem Geral (Bruno, 04/12/2026: "mandril + pu", "sudeste e sul"): o valor vem numa única
+    string separada por vírgula (ex.: "MANDRIL,PU"), então funciona em links, chips, exportações e relatórios sem mudar nada neles.
+    Um valor só continua valendo como sempre."""
+    return [v.strip() for v in str(valor or "").split(",") if v.strip()]
+
+
+def _texto_multi(valor, sep=" + "):
+    return sep.join(_lista_filtro(valor))
+
+
 def _filtrar_pedidos(args):
     """Aplica exatamente os mesmos filtros da tela de Listagem (rota "/") a
     partir de um dict tipo request.args, devolvendo a query já filtrada (sem
@@ -13111,7 +13122,7 @@ def _filtrar_pedidos(args):
     if cliente:
         query = query.filter(Pedido.cliente.ilike(f"%{cliente}%"))
     if estacao:
-        query = query.filter(Pedido.itens.any(ItemPedido.estacao == estacao))
+        query = query.filter(Pedido.itens.any(ItemPedido.estacao.in_(_lista_filtro(estacao))))
     if vendedor:
         query = query.filter(Pedido.vendedor.ilike(f"%{vendedor}%"))
     if busca:
@@ -13126,7 +13137,8 @@ def _filtrar_pedidos(args):
     if produto:
         query = query.filter(Pedido.itens.any(ItemPedido.descricao_produto.ilike(f"%{produto}%")))
     if regiao:
-        ufs_da_regiao = [uf for uf, r in REGIAO_POR_UF.items() if r == regiao]
+        regioes_sel = _lista_filtro(regiao)
+        ufs_da_regiao = [uf for uf, r in REGIAO_POR_UF.items() if r in regioes_sel]
         if ufs_da_regiao:
             query = query.filter(Pedido.estado.in_(ufs_da_regiao))
     if data_inicio:
@@ -13140,9 +13152,9 @@ def _filtrar_pedidos(args):
     if atrasados:
         query = query.filter(_predicado_atrasado())
     if status:
-        predicado = _predicado_status(status)
-        if predicado is not None:
-            query = query.filter(predicado)
+        predicados = [pr for pr in (_predicado_status(st) for st in _lista_filtro(status)) if pr is not None]
+        if predicados:
+            query = query.filter(or_(*predicados))
     if planejamento_semanal:
         query = query.filter(Pedido.itens.any(ItemPedido.planejamento_semanal == planejamento_semanal))
     # Quadrante "Sem planejamento PCP" (pedido do Bruno, 21/09/2026, ao lado do
@@ -13255,11 +13267,15 @@ def _chips_filtros_listagem(filtros):
             continue
         if avancado and chave not in ("planejamento_semanal", "planejamento_mensal"):
             n_avancados += 1
+        if chave in ("status", "estacao", "regiao"):
+            valor_txt = _texto_multi(valor)
+        else:
+            valor_txt = fmt(valor) if fmt else valor
         chips.append(
             {
                 "chave": chave,
                 "rotulo": rotulo,
-                "valor": fmt(valor) if fmt else valor,
+                "valor": valor_txt,
                 "link": url_for("dashboard", **dict(filtros, **{chave: ""})),
             }
         )
@@ -13623,6 +13639,25 @@ class _LinhaListagemGeral:
         return self.item.semaforo
 
 
+def _grupos_impressao_listagem(linhas, agrupar):
+    """Agrupamento opcional da folha de impressão da Listagem Geral: devolve [{titulo, linhas, itens, valor}] na ordem da tela."""
+    if not agrupar:
+        return [{"titulo": "", "linhas": linhas, "itens": len(linhas), "valor": sum(l.venda_total or 0 for l in linhas)}]
+    def chave(l):
+        if agrupar == "semana":
+            return l.planejamento_semanal or "Sem planejamento semanal"
+        if agrupar == "estacao":
+            return l.estacao or "Sem estação"
+        return f"PV {l.pedido_venda or '—'} · {l.cliente or '—'}"
+    por = {}
+    for l in linhas:
+        por.setdefault(chave(l), []).append(l)
+    itens = list(por.items())
+    if agrupar == "semana":
+        itens.sort(key=lambda kv: _chave_semana_pcp(kv[0]) or (9999, 99, 0))
+    return [{"titulo": t, "linhas": ls, "itens": len(ls), "valor": sum(l.venda_total or 0 for l in ls)} for t, ls in itens]
+
+
 def _linhas_listagem_geral(pedidos, args):
     """Achata a lista de Pedido (com itens já carregados) em 1 linha por
     ItemPedido — a granularidade que a Listagem Geral usa agora (1 linha por
@@ -13633,7 +13668,7 @@ def _linhas_listagem_geral(pedidos, args):
     produto, planejamento semanal/mensal —, mostra só os produtos que batem,
     não o pedido inteiro. Sem isso, filtrar por "semana X" mostraria também
     os outros produtos do mesmo pedido que caem em semanas diferentes."""
-    estacao = args.get("estacao", "").strip()
+    estacoes_sel = set(_lista_filtro(args.get("estacao", "")))
     produto = args.get("produto", "").strip().upper()
     planejamento_semanal = args.get("planejamento_semanal", "").strip()
     planejamento_mensal = args.get("planejamento_mensal", "").strip()
@@ -13643,7 +13678,7 @@ def _linhas_listagem_geral(pedidos, args):
     linhas = []
     for pedido in pedidos:
         for item in pedido.itens:
-            if estacao and item.estacao != estacao:
+            if estacoes_sel and item.estacao not in estacoes_sel:
                 continue
             if produto and produto not in (item.descricao_produto or "").upper():
                 continue
@@ -21740,13 +21775,13 @@ def _texto_filtros_listagem_geral_semanal(filtros):
     if filtros.get("vendedor"):
         partes.append(f'Vendedor: "{filtros["vendedor"]}"')
     if filtros.get("status"):
-        partes.append(f'Status: {filtros["status"]}')
+        partes.append(f'Status: {_texto_multi(filtros["status"])}')
     if filtros.get("estacao"):
-        partes.append(f'Estação: {filtros["estacao"]}')
+        partes.append(f'Estação: {_texto_multi(filtros["estacao"])}')
     if filtros.get("produto"):
         partes.append(f'Produto: "{filtros["produto"]}"')
     if filtros.get("regiao"):
-        partes.append(f'Região: {filtros["regiao"]}')
+        partes.append(f'Região: {_texto_multi(filtros["regiao"])}')
     if filtros.get("data_inicio") or filtros.get("data_fim"):
         partes.append(f'Incluído {filtros.get("data_inicio") or "—"} a {filtros.get("data_fim") or "—"}')
     if filtros.get("atrasados"):
@@ -27090,6 +27125,35 @@ def register_routes(app):
             # (pedido do Bruno, 14/09/2026) quando nenhum "Planejamento
             # mensal (PCP)" já estiver filtrado na tela.
             mes_atual_input=date.today().strftime("%Y-%m"),
+        )
+
+    @app.route("/listagem/imprimir")
+    @login_required
+    def listagem_imprimir():
+        """Impressão da Listagem Geral EXATAMENTE como está na tela (Bruno, 04/12/2026: "imprimir o filtro do mandril / mês da forma
+        que selecionado"): mesmos filtros (inclusive múltipla escolha), mesma ordenação e mesmos itens da tela, numa folha A4 horizontal
+        pronta para imprimir ou salvar em PDF pelo navegador. `agrupar` = semana | pedido | estacao (opcional); `auto=1` abre a janela de impressão."""
+        sort = request.args.get("sort", SORT_PADRAO)
+        dir_ordenacao = request.args.get("dir", DIR_PADRAO)
+        if sort not in SORT_KEYS_LISTAGEM_GERAL:
+            sort = SORT_PADRAO
+        if dir_ordenacao not in ("asc", "desc"):
+            dir_ordenacao = DIR_PADRAO
+        query, filtros = _filtrar_pedidos(request.args)
+        linhas = _linhas_listagem_geral(query.all(), request.args)
+        linhas = _ordenar_com_nulos_no_fim(linhas, SORT_KEYS_LISTAGEM_GERAL[sort], reverse=(dir_ordenacao == "desc"))
+        resumo = _calcular_resumo_filtrado(linhas)
+        agrupar = request.args.get("agrupar", "").strip()
+        if agrupar not in ("semana", "pedido", "estacao"):
+            agrupar = ""
+        grupos = _grupos_impressao_listagem(linhas, agrupar)
+        chips, _ = _chips_filtros_listagem(filtros)
+        filtros_txt = [(c["rotulo"].split(" ", 1)[-1], c["valor"]) for c in chips]
+        hoje = _hoje_brt()
+        return render_template(
+            "listagem_imprimir.html", grupos=grupos, agrupar=agrupar, resumo=resumo, total_itens=len(linhas), filtros_txt=filtros_txt,
+            filtros=filtros, sort=sort, dir_ordenacao=dir_ordenacao, hoje=hoje, agora=datetime.now().strftime("%d/%m/%Y %H:%M"),
+            auto=request.args.get("auto") == "1", args_url={k: v for k, v in request.args.items() if k not in ("agrupar", "auto")},
         )
 
     @app.route("/pedidos/novo", methods=["GET", "POST"])

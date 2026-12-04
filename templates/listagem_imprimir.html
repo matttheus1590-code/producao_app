@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Listagem Geral — impressão</title>
+{# Folha de impressão da Listagem Geral (Bruno, 04/12/2026): mesmos filtros e ordenação da tela, A4 horizontal. #}
+{% macro brl(v) -%}R$ {{ "{:,.2f}".format(v or 0).replace(",", "X").replace(".", ",").replace("X", ".") }}{%- endmacro %}
+{% macro dt(d) -%}{{ d.strftime('%d/%m/%y') if d else '—' }}{%- endmacro %}
+<style>
+  @page { size: A4 landscape; margin: 10mm 8mm 12mm; @bottom-right { content: "Pág. " counter(page) " de " counter(pages); font: 8pt Arial, sans-serif; color: #64748b; } }
+  * { box-sizing: border-box; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #111827; margin: 0; padding: 14px 18px; font-size: 10px; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .barra { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: 8px 12px; margin: -14px -18px 12px; background: #eef2f8; border-bottom: 1px solid #cbd5e1; font-size: 13px; position: sticky; top: 0; }
+  .barra button, .barra a, .barra select { font-size: 13px; padding: 5px 12px; border: 1px solid #94a3b8; border-radius: 6px; background: #fff; color: #1e293b; text-decoration: none; cursor: pointer; }
+  .barra .pri { background: #1f5fbf; color: #fff; border-color: #1f5fbf; font-weight: 700; }
+  h1 { font-size: 16px; margin: 0 0 2px; color: #16305c; } .sub { color: #475569; font-size: 10px; margin-bottom: 6px; }
+  .filtros { margin: 4px 0 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+  .filtros span { background: #eef2f8; border: 1px solid #cbd5e1; border-radius: 999px; padding: 1px 8px; font-size: 9.5px; } .filtros b { color: #16305c; }
+  .kpis { display: flex; gap: 8px; margin-bottom: 8px; } .kpis div { border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 10px; } .kpis b { font-size: 12px; display: block; }
+  .kpis small { font-size: 8.5px; color: #64748b; text-transform: uppercase; }
+  table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+  thead { display: table-header-group; } tr { page-break-inside: avoid; }
+  th { background: #16305c; color: #fff; font-size: 8.5px; text-transform: uppercase; text-align: left; padding: 4px 5px; }
+  td { padding: 3px 5px; border-bottom: 1px solid #e2e8f0; vertical-align: top; overflow-wrap: anywhere; }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  tr.lib td { background: #d9f7e3; } tr.atr td { background: #ffe3e0; color: #8f1d14; }
+  tr.grp td { background: #dbe6f6; color: #16305c; font-weight: 700; font-size: 10px; border-top: 2px solid #9db4d8; }
+  tr.grp td span { font-weight: 400; color: #475569; margin-left: 10px; }
+  .vazio { text-align: center; color: #64748b; padding: 30px; }
+  .rodape { margin-top: 8px; color: #64748b; font-size: 8.5px; }
+  .leg i { display: inline-block; width: 9px; height: 9px; border: 1px solid #94a3b8; vertical-align: middle; margin: 0 3px 0 8px; }
+  @media print { .barra { display: none; } body { padding: 0; } }
+</style>
+</head>
+<body>
+<div class="barra">
+  <button type="button" class="pri" onclick="window.print()">🖨️ Imprimir / salvar em PDF</button>
+  <label>Agrupar por:
+    <select id="agrupar" onchange="trocar(this.value)">
+      <option value="" {% if not agrupar %}selected{% endif %}>Sem agrupamento (ordem da tela)</option>
+      <option value="semana" {% if agrupar == 'semana' %}selected{% endif %}>Semana PCP</option>
+      <option value="pedido" {% if agrupar == 'pedido' %}selected{% endif %}>Pedido</option>
+      <option value="estacao" {% if agrupar == 'estacao' %}selected{% endif %}>Estação</option>
+    </select>
+  </label>
+  <button type="button" onclick="window.close()">Fechar</button>
+  <span style="color:#64748b">Dica: na janela de impressão escolha "Salvar como PDF" para guardar o arquivo.</span>
+</div>
+
+<h1>Listagem Geral — Gestão da Produção</h1>
+<div class="sub">Emitido em {{ agora }} por {{ current_user.nome or current_user.username }} · {{ total_itens }} iten{{ '' if total_itens == 1 else 's' }} em {{ resumo.total }} pedido{{ '' if resumo.total == 1 else 's' }}</div>
+<div class="filtros">
+  {% for rot, val in filtros_txt %}<span>{{ rot }}{% if val %}: <b>{{ val }}</b>{% endif %}</span>{% else %}<span>Sem filtros — todos os pedidos</span>{% endfor %}
+</div>
+<div class="kpis">
+  <div><small>Pedidos</small><b>{{ resumo.total }}</b></div>
+  <div><small>Pendentes</small><b>{{ resumo.pendente }}</b></div>
+  <div><small>Em tratativa</small><b>{{ resumo.em_tratativa }}</b></div>
+  <div><small>Em andamento</small><b>{{ resumo.andamento }}</b></div>
+  <div><small>Finalizados</small><b>{{ resumo.finalizado }}</b></div>
+  <div><small>Valor total</small><b>{{ brl(resumo.valor_total) }}</b></div>
+</div>
+<div class="leg">Legenda:<i style="background:#d9f7e3"></i>liberado<i style="background:#ffe3e0"></i>liberação prevista vencida</div>
+
+{% if total_itens %}
+<table>
+  <colgroup><col style="width:5%"><col style="width:11.5%"><col style="width:21.5%"><col style="width:4%"><col style="width:9%"><col style="width:8.5%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:8%"><col style="width:6%"><col style="width:3%"><col style="width:7.5%"></colgroup>
+  <thead><tr><th>Pedido</th><th>Cliente</th><th>Produto</th><th class="n">Qtd</th><th>Estação</th><th>Status</th><th>Entrega cliente</th><th>Lib. prevista</th><th>Lib. real</th><th>Semana PCP</th><th>Frete</th><th>UF</th><th class="n">Valor item</th></tr></thead>
+  <tbody>
+  {% for g in grupos %}
+    {% if g.titulo %}<tr class="grp"><td colspan="13">{{ g.titulo }}<span>{{ g.itens }} iten{{ '' if g.itens == 1 else 's' }} · {{ brl(g.valor) }}</span></td></tr>{% endif %}
+    {% for l in g.linhas %}
+    <tr class="{% if l.liberacao_real %}lib{% elif l.liberacao_prevista and l.liberacao_prevista < hoje %}atr{% endif %}">
+      <td>{{ l.pedido_venda or '—' }}</td><td>{{ l.cliente or '—' }}</td><td>{{ l.descricao_produto }}</td>
+      <td class="n">{{ ('%g' % l.quantidade) if l.quantidade is not none else '—' }}</td><td>{{ l.estacao or '—' }}</td><td>{{ l.status_producao or '—' }}</td>
+      <td>{{ dt(l.data_cliente) }}</td><td>{{ dt(l.liberacao_prevista) }}</td><td>{{ dt(l.liberacao_real) }}</td>
+      <td>{{ (l.planejamento_semanal or '—')|replace('SEMANA ', 'S')|replace(' / ', '/') }}</td><td>{{ l.frete or '—' }}</td><td>{{ l.estado or '—' }}</td><td class="n">{{ brl(l.venda_total) }}</td>
+    </tr>
+    {% endfor %}
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="vazio">Nenhum item encontrado com os filtros atuais.</div>
+{% endif %}
+<div class="rodape">Fonte: Listagem Geral do sistema · valores e datas conforme o cadastro no momento da emissão.</div>
+
+<script>
+function trocar(v) { var u = new URL(location.href); if (v) u.searchParams.set("agrupar", v); else u.searchParams.delete("agrupar"); u.searchParams.delete("auto"); location.href = u.toString(); }
+{% if auto %}window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 400); });{% endif %}
+</script>
+</body>
+</html>
