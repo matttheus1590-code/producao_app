@@ -24165,6 +24165,612 @@ def _responder_xlsx_listagem_geral(linhas):
     return resposta
 
 
+# ---------------------------------------------------------------------------
+# Excel "Pedidos — 1 linha por pedido" da Listagem Geral (pedido do Bruno,
+# 09/12/2026: "na listagem geral, quero mais um formato de emissão de relatório
+# em Excel, somente o pedido com todos os dados completos, sem citar os
+# produtos, uma linha para cada pedido, como já existe no painel semanal...
+# totalmente intuitivo, claro, didático, padrão gerencial... e o principal:
+# conseguir incluir diferentes meses (inclusão, projeção PCP, data solicitada
+# etc.)").
+#
+# Diferença para o Excel que já existia (_responder_xlsx_listagem_geral, 1 linha
+# por PRODUTO): aqui o grão é o PEDIDO — os itens só entram agregados (nº de
+# itens, quantidade, valor, datas, semanas PCP...), nunca listados.
+#
+# Meses: cada "critério de data" (inclusão, projeção PCP, data solicitada pelo
+# cliente, liberação prevista, liberação real, liberação p/ faturamento) aceita
+# VÁRIOS meses marcados (parâmetros repetidos m_<critério>=AAAA-MM, ou
+# m_<critério>=sem para "sem data"). Dentro do mesmo critério vale "ou" (qualquer
+# um dos meses); entre critérios diferentes vale "e" (o pedido precisa atender a
+# todos os critérios que tiverem meses marcados). Nenhum mês marcado = sem
+# restrição de data. Para as datas que ficam em cada ITEM (PCP e liberações) o
+# pedido entra se QUALQUER item cair num dos meses marcados.
+# ---------------------------------------------------------------------------
+_CRITERIOS_MES_EXCEL = [
+    # (chave, rótulo curto, explicação mostrada no modal e na aba "Como ler")
+    ("pcp", "Projeção PCP", "Mês da semana planejada pelo PCP (Planejamento semanal). O pedido entra se qualquer item estiver planejado num dos meses marcados."),
+    ("inclusao", "Inclusão do pedido", "Mês em que o pedido foi incluído no sistema."),
+    ("solicitada", "Data solicitada pelo cliente", "Mês do prazo / data solicitada pelo cliente."),
+    ("lib_prevista", "Liberação prevista (PCP)", "Mês da liberação prevista pelo PCP. Entra se qualquer item tiver a data num dos meses marcados."),
+    ("lib_real", "Liberação real (PCP)", "Mês em que o PCP liberou de fato. Entra se qualquer item foi liberado num dos meses marcados."),
+    ("faturamento", "Liberação p/ faturamento", "Mês da liberação para faturamento. Entra se qualquer item tiver a data num dos meses marcados."),
+]
+_ROTULO_CRITERIO_EXCEL = {k: r for k, r, _ in _CRITERIOS_MES_EXCEL}
+_ATTR_ITEM_CRITERIO_EXCEL = {"lib_prevista": "liberacao_prevista", "lib_real": "liberacao_real", "faturamento": "liberacao_faturamento"}
+_ROTULO_SITUACAO_EXCEL = {"atrasado": "Atrasado", "risco": "Em risco", "sem_data": "Sem data de liberação", "ok": "No prazo", "liberado": "Liberado"}
+
+
+def _rotulo_mes_excel(ano_mes):
+    """(2026, 12) -> "Dez/2026"; None -> "Sem data"."""
+    if not ano_mes:
+        return "Sem data"
+    return f"{MESES_PT[ano_mes[1] - 1]}/{ano_mes[0]}"
+
+
+def _rotulo_semana_excel(rotulo):
+    """"SEMANA 03 / DEZ / 2026" -> "Sem 03 · Dez/2026" (mais curto e legível no Excel)."""
+    m = re.search(r"SEMANA\s*(\d+)\s*/\s*([A-ZÇÃÕ]+)\s*/\s*(\d{4})", (rotulo or "").upper())
+    if not m:
+        return rotulo or ""
+    return f"Sem {int(m.group(1)):02d} · {m.group(2).capitalize()[:3]}/{m.group(3)}"
+
+
+def _selecao_meses_excel(args):
+    """Lê os parâmetros m_<critério> (repetidos) -> {critério: {(ano, mês) | None}}.
+    None dentro do conjunto = "sem data". Critério sem nenhum mês marcado não entra."""
+    selecao = {}
+    for chave, _rotulo, _expl in _CRITERIOS_MES_EXCEL:
+        valores = set()
+        for bruto in args.getlist("m_" + chave):
+            bruto = (bruto or "").strip()
+            if bruto.lower() == "sem":
+                valores.add(None)
+                continue
+            ano_mes = _parse_mes_ano_form(bruto, None)
+            if ano_mes:
+                valores.add(ano_mes)
+        if valores:
+            selecao[chave] = valores
+    return selecao
+
+
+def _meses_do_pedido_excel(pedido, chave):
+    """Conjunto de (ano, mês) em que o pedido "cai" para o critério `chave`
+    (None = tem data faltando). Ver comentário do bloco acima."""
+    def ym(d):
+        return (d.year, d.month) if d else None
+    if chave == "inclusao":
+        return {ym(pedido.data_inclusao_pedido)}
+    if chave == "solicitada":
+        return {ym(pedido.data_cliente)}
+    if chave == "pcp":
+        return {_mes_ano_da_semana_pcp(i.planejamento_semanal) for i in pedido.itens} or {None}
+    attr = _ATTR_ITEM_CRITERIO_EXCEL.get(chave)
+    if attr:
+        return {ym(getattr(i, attr)) for i in pedido.itens} or {None}
+    return {None}
+
+
+def _pedidos_para_excel_listagem(args):
+    """Pedidos do relatório: aplica os filtros "de texto" da Listagem Geral
+    (cliente, vendedor, status, estação, busca, produto, região, atrasados,
+    incluído de/até) e depois os meses marcados no modal. Os filtros de data da
+    própria tela (mês PCP, semana, mês de inclusão, mês de entrega) NÃO são
+    herdados daqui — quem manda neles é o modal (que já vem preenchido com eles)."""
+    base = {k: v for k, v in args.to_dict().items()
+            if k not in ("planejamento_semanal", "planejamento_mensal", "sem_planejamento_semanal",
+                         "mes_inclusao", "mes_entrega_cliente")}
+    query, filtros = _filtrar_pedidos(base)
+    pedidos = query.all()
+    selecao = _selecao_meses_excel(args)
+    if selecao:
+        pedidos = [p for p in pedidos if all(_meses_do_pedido_excel(p, ch) & alvo for ch, alvo in selecao.items())]
+    return pedidos, filtros, selecao
+
+
+def _texto_recorte_excel(selecao, filtros):
+    partes = []
+    for chave, rotulo, _expl in _CRITERIOS_MES_EXCEL:
+        alvo = selecao.get(chave)
+        if alvo:
+            meses = sorted(m for m in alvo if m)
+            txt = ", ".join(_rotulo_mes_excel(m) for m in meses)
+            if None in alvo:
+                txt = (txt + ", " if txt else "") + "sem data"
+            partes.append(f"{rotulo}: {txt}")
+    extras = _texto_filtros_listagem_geral_semanal(filtros)
+    if extras:
+        partes.append(extras)
+    return " · ".join(partes) if partes else "Todos os pedidos (nenhum mês ou filtro marcado)"
+
+
+def _dados_pedido_excel(p, inspecoes_rdim, transportadoras, hoje, meses_pcp_sel):
+    """Tudo que o Excel mostra de UM pedido (itens só agregados, nunca listados).
+    `meses_pcp_sel`: conjunto de meses PCP marcados no modal (vazio = sem recorte PCP)."""
+    itens = list(p.itens)
+    n = len(itens)
+    reais = [i.liberacao_real for i in itens if i.liberacao_real]
+    previstas = [i.liberacao_prevista for i in itens if i.liberacao_prevista]
+    todos_liberados = n > 0 and len(reais) == n
+    lib_prevista = max(previstas) if previstas else None
+    lib_real = max(reais) if reais else None
+    ref = lib_real if todos_liberados else lib_prevista
+    folga = (p.data_cliente - ref).days if (p.data_cliente and ref) else None
+
+    # Situação do prazo = pior item (mesma régua da folha de impressão e da Planta 360)
+    classes = [planta360.classe_prazo(i.liberacao_prevista, p.data_cliente, hoje, concluido=bool(i.liberacao_real)) for i in itens]
+    pior = min(classes, key=lambda c: (_ORDEM_RISCO_IMPRESSAO.get(c["r"], 9), -(c["d"] or 0))) if classes else {"r": "sem_data", "m": "Sem itens"}
+
+    valor = round(sum(i.valor_total for i in itens), 2)
+    faturados = [i for i in itens if i.valor_faturado is not None or i.numero_nota_fiscal]
+    valor_faturado = round(sum((i.valor_faturado or 0) for i in itens), 2) if faturados else None
+    notas = []
+    for i in itens:
+        nf = (i.numero_nota_fiscal or "").strip()
+        if nf and nf not in notas:
+            notas.append(nf)
+
+    semanas = sorted({i.planejamento_semanal for i in itens if i.planejamento_semanal}, key=lambda s: _chave_semana_pcp(s) or (9999, 99, 0))
+    meses_pcp = []
+    pcp_valor_por_mes, pcp_itens_por_mes = {}, {}
+    for i in itens:
+        ym = _mes_ano_da_semana_pcp(i.planejamento_semanal)
+        pcp_valor_por_mes[ym] = pcp_valor_por_mes.get(ym, 0.0) + i.valor_total
+        pcp_itens_por_mes[ym] = pcp_itens_por_mes.get(ym, 0) + 1
+        if ym and ym not in meses_pcp:
+            meses_pcp.append(ym)
+    meses_pcp.sort()
+    if meses_pcp_sel:
+        itens_recorte = [i for i in itens if _mes_ano_da_semana_pcp(i.planejamento_semanal) in meses_pcp_sel]
+        valor_recorte = round(sum(i.valor_total for i in itens_recorte), 2)
+        n_recorte = len(itens_recorte)
+    else:
+        valor_recorte, n_recorte = None, None
+
+    abertas = []
+    for i in itens:
+        if i.status_producao != "FINALIZADO" and i.estacao:
+            r = rotulo_estacao(i.estacao)
+            if r not in abertas:
+                abertas.append(r)
+
+    contagem_qual = {}
+    for i in itens:
+        insp = inspecoes_rdim.get(i.id)
+        if insp:
+            rot = RDIM_RESULTADO_LABELS.get(insp.resultado, insp.resultado)
+            contagem_qual[rot] = contagem_qual.get(rot, 0) + 1
+    qualidade = " · ".join(f"{k} ×{v}" if v > 1 else k for k, v in contagem_qual.items()) if contagem_qual else "Sem inspeção"
+
+    transp = []
+    for i in itens:
+        nome = transportadoras.get(i.transportadora_id) if i.transportadora_id else None
+        if nome and nome not in transp:
+            transp.append(nome)
+    rncs = []
+    for i in itens:
+        r = (i.rnc or "").strip()
+        if r and r not in rncs:
+            rncs.append(r)
+
+    pais = (p.pais or "").strip()
+    exterior = bool(pais) and pais.upper() not in ("BRASIL", "BR")
+    uf = (p.estado or "").strip().upper()
+    envios = [i.data_envio for i in itens if i.data_envio]
+    inicios = [i.inicio_producao for i in itens if i.inicio_producao]
+    terminos = [i.termino_inspecao for i in itens]
+    libs_fat = [i.liberacao_faturamento for i in itens if i.liberacao_faturamento]
+    status_txt = _STATUS_CHAO_IMPRESSAO.get(p.status_producao, (p.status_producao or "—", ""))[0]
+    estado_final = (p.status_producao == "FINALIZADO")
+
+    return {
+        "pedido_venda": p.pedido_venda or "—", "cliente": p.cliente or "—", "cnpj": p.cnpj or "",
+        "vendedor": p.vendedor or "", "prioridade": (p.prioridade or "").title(),
+        "frete": (p.frete or "").upper(), "regiao": "Exterior" if exterior else (REGIAO_POR_UF.get(uf) or "—"),
+        "uf": pais.title() if exterior else uf, "cidade": p.cidade or "", "pais": pais.title() or "Brasil",
+        "transportadora": " · ".join(transp),
+        "n_itens": n, "quantidade": sum(i.quantidade or 0 for i in itens), "valor": valor,
+        "valor_recorte": valor_recorte, "itens_recorte": n_recorte,
+        "valor_faturado": valor_faturado,
+        "pct_faturado": (valor_faturado / valor) if (valor_faturado is not None and valor) else None,
+        "nfs": " · ".join(notas),
+        "data_inclusao": p.data_inclusao_pedido,
+        "mes_inclusao": date(p.data_inclusao_pedido.year, p.data_inclusao_pedido.month, 1) if p.data_inclusao_pedido else None,
+        "data_cliente": p.data_cliente,
+        "mes_cliente": date(p.data_cliente.year, p.data_cliente.month, 1) if p.data_cliente else None,
+        "inicio_producao": min(inicios) if inicios else None,
+        "lib_prevista": lib_prevista, "lib_real": lib_real,
+        "lib_faturamento": max(libs_fat) if libs_fat else None,
+        "termino_inspecao": max(terminos) if (terminos and all(terminos)) else None,
+        "data_envio": max(envios) if envios else None,
+        "semanas": "  |  ".join(_rotulo_semana_excel(s) for s in semanas) if semanas else "Sem planejamento",
+        "meses_pcp": " · ".join(_rotulo_mes_excel(m) for m in meses_pcp) if meses_pcp else "Sem planejamento",
+        "status": status_txt, "itens_liberados": f"{len(reais)} de {n}",
+        "estacoes": " · ".join(abertas) if abertas else ("Concluído" if estado_final else "—"),
+        "situacao": _ROTULO_SITUACAO_EXCEL.get(pior["r"], pior["r"]), "alerta": pior.get("m", ""),
+        "folga": folga,
+        "dias_inclusao": ((hoje - p.data_inclusao_pedido).days if (p.data_inclusao_pedido and not estado_final) else None),
+        "qualidade": qualidade, "rnc": " · ".join(rncs), "obs": (p.obs or "").strip(),
+        # auxiliares (não viram coluna): usados nos resumos
+        "_classe": pior["r"], "_todos_liberados": todos_liberados,
+        "_pcp_valor_por_mes": pcp_valor_por_mes, "_pcp_itens_por_mes": pcp_itens_por_mes,
+    }
+
+
+# (chave, cabeçalho, grupo, largura, formato, explicação "Como ler")
+_COLUNAS_EXCEL_PEDIDOS = [
+    ("pedido_venda", "Pedido de venda", "IDENTIFICAÇÃO", 15, "texto", "Número do pedido de venda (PV)."),
+    ("cliente", "Cliente", "IDENTIFICAÇÃO", 34, "texto", "Razão social / nome do cliente."),
+    ("cnpj", "CNPJ", "IDENTIFICAÇÃO", 20, "texto", "CNPJ do cliente."),
+    ("vendedor", "Vendedor", "IDENTIFICAÇÃO", 20, "texto", "Vendedor responsável."),
+    ("prioridade", "Prioridade", "IDENTIFICAÇÃO", 12, "centro", "Prioridade comercial do pedido (Alta, Média, Baixa)."),
+    ("frete", "Frete", "LOCAL E FRETE", 8, "centro", "CIF (frete por nossa conta) ou FOB (cliente retira / frete do cliente)."),
+    ("regiao", "Região", "LOCAL E FRETE", 14, "texto", "Região do Brasil da UF de entrega (Exterior quando o país não é o Brasil)."),
+    ("uf", "UF", "LOCAL E FRETE", 8, "centro", "UF de entrega (ou o país, quando exterior)."),
+    ("cidade", "Cidade", "LOCAL E FRETE", 20, "texto", "Cidade de entrega."),
+    ("transportadora", "Transportadora", "LOCAL E FRETE", 22, "texto", "Transportadora(s) cadastrada(s) nos itens do pedido."),
+    ("n_itens", "Nº de itens", "VALORES", 9, "int", "Quantidade de produtos (itens) que o pedido tem. Os produtos em si não aparecem neste relatório."),
+    ("quantidade", "Quantidade total", "VALORES", 12, "numero", "Soma das quantidades de todos os itens do pedido."),
+    ("valor", "Valor do pedido (R$)", "VALORES", 17, "moeda", "Valor total de venda do pedido (soma de todos os itens)."),
+    ("valor_recorte", "Valor no recorte PCP (R$)", "VALORES", 18, "moeda", "Só aparece quando há meses de Projeção PCP marcados: valor dos itens que estão planejados nesses meses (um pedido pode ter itens em meses diferentes)."),
+    ("valor_faturado", "Valor faturado (R$)", "VALORES", 17, "moeda", "Valor já faturado (notas fiscais lançadas nos itens). Vazio = ainda não faturado."),
+    ("pct_faturado", "% faturado", "VALORES", 11, "pct", "Valor faturado ÷ valor do pedido."),
+    ("nfs", "Nota(s) fiscal(is)", "VALORES", 18, "texto", "Número(s) de nota fiscal lançados nos itens."),
+    ("data_inclusao", "Data de inclusão", "DATAS", 13, "data", "Dia em que o pedido foi incluído no sistema."),
+    ("mes_inclusao", "Mês de inclusão", "DATAS", 12, "mes", "Mês da inclusão (bom para ordenar e para tabela dinâmica)."),
+    ("data_cliente", "Data solicitada pelo cliente", "DATAS", 14, "data", "Prazo / data de entrega solicitada pelo cliente."),
+    ("mes_cliente", "Mês solicitado", "DATAS", 12, "mes", "Mês da data solicitada pelo cliente."),
+    ("inicio_producao", "Início da produção", "DATAS", 13, "data", "Primeira data de início de produção entre os itens."),
+    ("lib_prevista", "Liberação prevista (PCP)", "DATAS", 14, "data", "Liberação prevista pelo PCP — a data mais distante entre os itens (o pedido só sai quando o último item é liberado)."),
+    ("lib_real", "Liberação real (PCP)", "DATAS", 14, "data", "Última data de liberação efetiva entre os itens já liberados. Veja a coluna 'Itens liberados' para saber se é o pedido inteiro."),
+    ("lib_faturamento", "Liberação p/ faturamento", "DATAS", 14, "data", "Última data de liberação para faturamento entre os itens."),
+    ("termino_inspecao", "Término da inspeção", "DATAS", 13, "data", "Data em que o último item terminou a inspeção (vazio enquanto algum item não terminou)."),
+    ("data_envio", "Data de envio", "DATAS", 13, "data", "Última data de envio/expedição lançada nos itens."),
+    ("semanas", "Semana(s) PCP", "PLANEJAMENTO PCP", 46, "texto", "Semana(s) do Planejamento semanal PCP dos itens do pedido."),
+    ("meses_pcp", "Mês(es) PCP", "PLANEJAMENTO PCP", 24, "texto", "Mês(es) das semanas planejadas (Projeção PCP)."),
+    ("status", "Status da produção", "SITUAÇÃO", 14, "centro", "Na fila · Em produção · Em tratativa · Finalizado (visão do pedido inteiro)."),
+    ("itens_liberados", "Itens liberados", "SITUAÇÃO", 11, "centro", "Quantos itens do pedido já tiveram liberação real do PCP (ex.: '3 de 5')."),
+    ("estacoes", "Estação(ões) em aberto", "SITUAÇÃO", 36, "texto", "Estações onde ainda há itens do pedido em andamento."),
+    ("situacao", "Situação do prazo", "SITUAÇÃO", 20, "centro", "Atrasado · Em risco · No prazo · Sem data de liberação · Liberado. Vale o pior item do pedido (mesma régua da Planta 360 e da folha de impressão)."),
+    ("alerta", "Motivo / alerta", "SITUAÇÃO", 36, "texto", "Por que a situação do prazo está assim (ex.: 'Liberação vencida há 4 d')."),
+    ("folga", "Folga (dias)", "SITUAÇÃO", 11, "int", "Data solicitada pelo cliente − liberação (real quando liberado; senão a prevista PCP). Positivo = sobra; negativo = estoura o prazo do cliente."),
+    ("dias_inclusao", "Dias desde a inclusão", "SITUAÇÃO", 12, "int", "Há quantos dias o pedido foi incluído (só para pedidos ainda não finalizados)."),
+    ("qualidade", "Qualidade (RDIM)", "SITUAÇÃO", 24, "texto", "Resultado das inspeções finais (RDIM) dos itens do pedido."),
+    ("rnc", "RNC", "SITUAÇÃO", 18, "texto", "Registro(s) de não conformidade informados nos itens."),
+    ("obs", "Observações", "SITUAÇÃO", 40, "texto", "Observações do pedido."),
+]
+_CORES_GRUPO_EXCEL = {"IDENTIFICAÇÃO": "1B2A4A", "LOCAL E FRETE": "0F766E", "VALORES": "15803D", "DATAS": "B45309",
+                      "PLANEJAMENTO PCP": "6D28D9", "SITUAÇÃO": "9F1239"}
+
+
+def _montar_xlsx_pedidos_listagem(pedidos, filtros, selecao, usuario_nome=""):
+    """Monta o Workbook (abas "Pedidos", "Resumo" e "Como ler") e devolve (wb, nome_arquivo)."""
+    from openpyxl.formatting.rule import CellIsRule, DataBarRule
+    from openpyxl.styles import Border, Side
+    from openpyxl.worksheet.properties import PageSetupProperties
+
+    agora = _agora_brt()
+    hoje = agora.date()
+    inspecoes_rdim = _inspecoes_rdim_por_item([i.id for p in pedidos for i in p.itens])
+    transportadoras = {t.id: t.nome for t in Transportadora.query.all()}
+    meses_pcp_sel = set(selecao.get("pcp", set()))  # pode conter None = "sem planejamento"
+    com_recorte_pcp = bool(meses_pcp_sel)
+
+    def ordem(d):
+        return (d["data_cliente"] or date.max, d["lib_prevista"] or date.max, str(d["pedido_venda"]))
+    linhas = sorted((_dados_pedido_excel(p, inspecoes_rdim, transportadoras, hoje, meses_pcp_sel if com_recorte_pcp else set()) for p in pedidos), key=ordem)
+
+    colunas = [c for c in _COLUNAS_EXCEL_PEDIDOS if com_recorte_pcp or c[0] != "valor_recorte"]
+    idx = {c[0]: n + 1 for n, c in enumerate(colunas)}  # chave -> nº da coluna (1 = A)
+    n_cols = len(colunas)
+    LINHA_BANDA, LINHA_CAB, LINHA_INI = 3, 4, 5
+    ultima = LINHA_INI + len(linhas) - 1 if linhas else LINHA_INI
+    thin = Side(style="thin", color="CBD5E1")
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Pedidos"
+    ws.sheet_view.showGridLines = False
+
+    # ---- Título e recorte ----
+    ws["A1"] = "Relatório de Pedidos — Listagem Geral (1 linha por pedido)"
+    ws["A1"].font = Font(size=16, bold=True, color="1B2A4A")
+    ws["A2"] = (f"Emitido em {agora:%d/%m/%Y %H:%M}" + (f" por {usuario_nome}" if usuario_nome else "")
+                + f"  ·  {len(linhas)} pedido(s)  ·  Recorte: {_texto_recorte_excel(selecao, filtros)}")
+    ws["A2"].font = Font(size=10, italic=True, color="475569")
+    ws.row_dimensions[1].height = 24
+
+    # ---- Faixa de grupos + cabeçalho ----
+    inicio = 1
+    while inicio <= n_cols:
+        grupo = colunas[inicio - 1][2]
+        fim = inicio
+        while fim < n_cols and colunas[fim][2] == grupo:
+            fim += 1
+        ws.merge_cells(start_row=LINHA_BANDA, start_column=inicio, end_row=LINHA_BANDA, end_column=fim)
+        cel = ws.cell(row=LINHA_BANDA, column=inicio, value=grupo)
+        cel.font = Font(bold=True, color="FFFFFF", size=10)
+        cel.alignment = Alignment(horizontal="center", vertical="center")
+        for c in range(inicio, fim + 1):
+            ws.cell(row=LINHA_BANDA, column=c).fill = PatternFill(start_color=_CORES_GRUPO_EXCEL[grupo], end_color=_CORES_GRUPO_EXCEL[grupo], fill_type="solid")
+        inicio = fim + 1
+    for n, (chave, cab, grupo, larg, fmt, _expl) in enumerate(colunas, start=1):
+        cel = ws.cell(row=LINHA_CAB, column=n, value=cab)
+        cel.font = Font(bold=True, color="FFFFFF", size=10)
+        cel.fill = PatternFill(start_color=_CORES_GRUPO_EXCEL[grupo], end_color=_CORES_GRUPO_EXCEL[grupo], fill_type="solid")
+        cel.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.column_dimensions[get_column_letter(n)].width = larg
+    ws.row_dimensions[LINHA_BANDA].height = 18
+    ws.row_dimensions[LINHA_CAB].height = 42
+
+    # ---- Dados ----
+    formatos = {"moeda": '"R$" #,##0.00', "data": "DD/MM/YYYY", "mes": "MMM/YYYY", "pct": "0%", "int": "0", "numero": "#,##0.##"}
+    for r, d in enumerate(linhas, start=LINHA_INI):
+        for n, (chave, _cab, _grupo, _larg, fmt, _expl) in enumerate(colunas, start=1):
+            valor = d.get(chave)
+            cel = ws.cell(row=r, column=n, value=(None if valor == "" else valor))
+            if valor is not None and fmt in formatos:
+                cel.number_format = formatos[fmt]
+            if fmt == "centro":
+                cel.alignment = Alignment(horizontal="center")
+            elif fmt in ("data", "mes", "int", "pct"):
+                cel.alignment = Alignment(horizontal="center" if fmt != "pct" else "right")
+    if not linhas:
+        ws.cell(row=LINHA_INI, column=1, value="(nenhum pedido no recorte)")
+
+    # ---- Tabela nativa (filtro, zebra) ----
+    ref = f"A{LINHA_CAB}:{get_column_letter(n_cols)}{ultima}"
+    tabela = Table(displayName="TabelaPedidosListagem", ref=ref)
+    tabela.tableStyleInfo = TableStyleInfo(name="TableStyleLight1", showFirstColumn=False, showLastColumn=False,
+                                           showRowStripes=True, showColumnStripes=False)
+    ws.add_table(tabela)
+    ws.freeze_panes = ws.cell(row=LINHA_INI, column=3)  # congela cabeçalho + Pedido/Cliente
+
+    # ---- Cores de apoio ----
+    def faixa(chave, texto, fundo, fonte="000000", negrito=True):
+        letra = get_column_letter(idx[chave])
+        ws.conditional_formatting.add(f"{letra}{LINHA_INI}:{letra}{ultima}", CellIsRule(
+            operator="equal", formula=[f'"{texto}"'], fill=PatternFill(start_color=fundo, end_color=fundo, fill_type="solid"),
+            font=Font(bold=negrito, color=fonte)))
+    faixa("situacao", "Atrasado", "FECACA", "991B1B")
+    faixa("situacao", "Em risco", "FEF3C7", "92400E")
+    faixa("situacao", "No prazo", "DCFCE7", "166534", False)
+    faixa("situacao", "Liberado", "BBF7D0", "166534")
+    faixa("situacao", "Sem data de liberação", "E5E7EB", "374151", False)
+    faixa("status", "Finalizado", "BBF7D0", "166534")
+    faixa("status", "Em tratativa", "FECACA", "991B1B")
+    faixa("status", "Em produção", "DBEAFE", "1E40AF", False)
+    faixa("status", "Na fila", "F3F4F6", "374151", False)
+    faixa("frete", "CIF", "E0F2FE", "075985", False)
+    faixa("frete", "FOB", "FFEDD5", "9A3412", False)
+    letra_f = get_column_letter(idx["folga"])
+    ws.conditional_formatting.add(f"{letra_f}{LINHA_INI}:{letra_f}{ultima}", CellIsRule(operator="lessThan", formula=["0"], font=Font(bold=True, color="B91C1C")))
+    ws.conditional_formatting.add(f"{letra_f}{LINHA_INI}:{letra_f}{ultima}", CellIsRule(operator="between", formula=["0", "3"], font=Font(bold=True, color="B45309")))
+    letra_p = get_column_letter(idx["pct_faturado"])
+    ws.conditional_formatting.add(f"{letra_p}{LINHA_INI}:{letra_p}{ultima}", DataBarRule(start_type="num", start_value=0, end_type="num", end_value=1, color="86EFAC"))
+
+    # ---- Linha de totais (SUBTOTAL: acompanha o filtro aplicado no Excel) ----
+    lt = ultima + 1
+    cel = ws.cell(row=lt, column=1, value=f"=SUBTOTAL(103,A{LINHA_INI}:A{ultima})")
+    cel.number_format = '0" pedido(s)"'
+    ws.cell(row=lt, column=2, value="TOTAL dos pedidos visíveis (muda sozinho ao filtrar)")
+    for chave in ("n_itens", "quantidade", "valor", "valor_recorte", "valor_faturado"):
+        if chave not in idx:
+            continue
+        letra = get_column_letter(idx[chave])
+        c = ws.cell(row=lt, column=idx[chave], value=f"=SUBTOTAL(109,{letra}{LINHA_INI}:{letra}{ultima})")
+        fmt = next(x[4] for x in colunas if x[0] == chave)
+        c.number_format = formatos.get(fmt, "General")
+    lv, lf = get_column_letter(idx["valor"]), get_column_letter(idx["valor_faturado"])
+    c = ws.cell(row=lt, column=idx["pct_faturado"], value=f"=IFERROR({lf}{lt}/{lv}{lt},0)")
+    c.number_format = "0%"
+    for n in range(1, n_cols + 1):
+        c = ws.cell(row=lt, column=n)
+        c.font = Font(bold=True, color="1B2A4A")
+        c.fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+        c.border = Border(top=Side(style="medium", color="1B2A4A"))
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+    ws.print_title_rows = f"{LINHA_BANDA}:{LINHA_CAB}"
+
+    # ================= Aba "Resumo" =================
+    wr = wb.create_sheet("Resumo")
+    wr.sheet_view.showGridLines = False
+    wr.column_dimensions["A"].width = 30
+    for col in "BCDEFG":
+        wr.column_dimensions[col].width = 20
+    wr["A1"] = "Resumo gerencial do recorte"
+    wr["A1"].font = Font(size=16, bold=True, color="1B2A4A")
+    wr["A2"] = f"Recorte: {_texto_recorte_excel(selecao, filtros)}"
+    wr["A2"].font = Font(size=10, italic=True, color="475569")
+
+    def cabecalho(linha, titulos, cor="1B2A4A"):
+        for n, t in enumerate(titulos, start=1):
+            c = wr.cell(row=linha, column=n, value=t)
+            c.font = Font(bold=True, color="FFFFFF")
+            c.fill = PatternFill(start_color=cor, end_color=cor, fill_type="solid")
+            c.alignment = Alignment(horizontal="center" if n > 1 else "left", vertical="center", wrap_text=True)
+        wr.row_dimensions[linha].height = 30
+
+    def linha_dados(linha, valores, fmts):
+        for n, (v, f) in enumerate(zip(valores, fmts), start=1):
+            c = wr.cell(row=linha, column=n, value=v)
+            if f:
+                c.number_format = f
+            c.border = Border(bottom=thin)
+            if n > 1:
+                c.alignment = Alignment(horizontal="right")
+
+    total_ped = len(linhas)
+    total_valor = round(sum(d["valor"] for d in linhas), 2)
+    total_fat = round(sum((d["valor_faturado"] or 0) for d in linhas), 2)
+    atrasados = [d for d in linhas if d["_classe"] == "atrasado"]
+    riscos = [d for d in linhas if d["_classe"] == "risco"]
+    liberados = [d for d in linhas if d["_classe"] == "liberado"]
+    r = 4
+    cabecalho(r, ["Indicador", "Pedidos", "Valor (R$)"])
+    kpis = [("Pedidos no recorte", total_ped, total_valor),
+            ("Já faturado", sum(1 for d in linhas if d["valor_faturado"] is not None), total_fat),
+            ("Liberados (todos os itens)", len(liberados), round(sum(d["valor"] for d in liberados), 2)),
+            ("Atrasados", len(atrasados), round(sum(d["valor"] for d in atrasados), 2)),
+            ("Em risco", len(riscos), round(sum(d["valor"] for d in riscos), 2))]
+    for k in kpis:
+        r += 1
+        linha_dados(r, k, [None, "0", '"R$" #,##0.00'])
+    r += 2
+
+    # Por mês de inclusão / data solicitada (pedido inteiro no mês da data)
+    for titulo, chave_mes, cor in (("Por mês de inclusão do pedido", "mes_inclusao", "B45309"), ("Por mês da data solicitada pelo cliente", "mes_cliente", "B45309")):
+        wr.cell(row=r, column=1, value=titulo).font = Font(bold=True, size=12, color=cor)
+        r += 1
+        cabecalho(r, ["Mês", "Pedidos", "Valor dos pedidos (R$)", "Valor faturado (R$)", "Liberados", "Atrasados"], cor)
+        grupos = {}
+        for d in linhas:
+            grupos.setdefault(d[chave_mes], []).append(d)
+        for mes in sorted(grupos, key=lambda m: (m is None, m or date.min)):
+            g = grupos[mes]
+            r += 1
+            linha_dados(r, [("Sem data" if mes is None else mes), len(g), round(sum(x["valor"] for x in g), 2),
+                            round(sum((x["valor_faturado"] or 0) for x in g), 2),
+                            sum(1 for x in g if x["_classe"] == "liberado"), sum(1 for x in g if x["_classe"] == "atrasado")],
+                        ["MMM/YYYY", "0", '"R$" #,##0.00', '"R$" #,##0.00', "0", "0"])
+            if mes is not None:
+                wr.cell(row=r, column=1).alignment = Alignment(horizontal="left")
+        r += 2
+
+    # Por mês de projeção PCP (valor pelos ITENS planejados em cada mês)
+    wr.cell(row=r, column=1, value="Por mês de projeção PCP (valor dos itens planejados em cada mês)").font = Font(bold=True, size=12, color="6D28D9")
+    r += 1
+    cabecalho(r, ["Mês PCP", "Pedidos com item no mês", "Itens planejados no mês", "Valor projetado no mês (R$)"], "6D28D9")
+    por_mes = {}
+    for d in linhas:
+        for ym, v in d["_pcp_valor_por_mes"].items():
+            b = por_mes.setdefault(ym, [0, 0, 0.0])
+            b[0] += 1
+            b[1] += d["_pcp_itens_por_mes"][ym]
+            b[2] += v
+    alvo_pcp = selecao.get("pcp")
+    for ym in sorted(por_mes, key=lambda m: (m is None, m or (0, 0))):
+        if alvo_pcp and ym not in alvo_pcp:
+            continue
+        b = por_mes[ym]
+        r += 1
+        linha_dados(r, [_rotulo_mes_excel(ym) if ym else "Sem planejamento", b[0], b[1], round(b[2], 2)], [None, "0", "0", '"R$" #,##0.00'])
+        wr.cell(row=r, column=1).alignment = Alignment(horizontal="left")
+    r += 2
+
+    # Por situação do prazo
+    wr.cell(row=r, column=1, value="Por situação do prazo").font = Font(bold=True, size=12, color="9F1239")
+    r += 1
+    cabecalho(r, ["Situação", "Pedidos", "Valor dos pedidos (R$)"], "9F1239")
+    for cod in ("atrasado", "risco", "sem_data", "ok", "liberado"):
+        g = [d for d in linhas if d["_classe"] == cod]
+        r += 1
+        linha_dados(r, [_ROTULO_SITUACAO_EXCEL[cod], len(g), round(sum(x["valor"] for x in g), 2)], [None, "0", '"R$" #,##0.00'])
+        wr.cell(row=r, column=1).alignment = Alignment(horizontal="left")
+    r += 2
+    wr.cell(row=r, column=1, value="Frete e região").font = Font(bold=True, size=12, color="0F766E")
+    r += 1
+    cabecalho(r, ["Frete / Região", "Pedidos", "Valor dos pedidos (R$)"], "0F766E")
+    for rot, chave_g in (("Frete", "frete"), ("Região", "regiao")):
+        grupos = {}
+        for d in linhas:
+            grupos.setdefault(d[chave_g] or "—", []).append(d)
+        for k in sorted(grupos, key=lambda k: -sum(x["valor"] for x in grupos[k])):
+            g = grupos[k]
+            r += 1
+            linha_dados(r, [f"{rot}: {k}", len(g), round(sum(x["valor"] for x in g), 2)], [None, "0", '"R$" #,##0.00'])
+            wr.cell(row=r, column=1).alignment = Alignment(horizontal="left")
+
+    # ================= Aba "Como ler" =================
+    wc = wb.create_sheet("Como ler")
+    wc.sheet_view.showGridLines = False
+    wc.column_dimensions["A"].width = 30
+    wc.column_dimensions["B"].width = 110
+    wc["A1"] = "Como ler este relatório"
+    wc["A1"].font = Font(size=16, bold=True, color="1B2A4A")
+    textos = [
+        ("O que é", "Cada linha da aba 'Pedidos' é UM pedido, com os dados completos dele. Os produtos (itens) não são listados — entram só agregados (nº de itens, quantidade, valores, datas, semanas PCP)."),
+        ("Recorte aplicado", _texto_recorte_excel(selecao, filtros)),
+        ("Como funcionam os meses", "Para cada tipo de data (inclusão, projeção PCP, data solicitada, liberações) dá para marcar vários meses. Dentro do mesmo tipo vale 'ou' (qualquer um dos meses). Entre tipos diferentes vale 'e' (o pedido precisa atender a todos). Nenhum mês marcado = sem restrição. Nas datas que ficam em cada item (PCP e liberações), o pedido entra se QUALQUER item cair num dos meses marcados."),
+        ("Filtros no Excel", "Use as setas do cabeçalho da aba 'Pedidos' para filtrar/ordenar. A linha 'TOTAL' no fim usa SUBTOTAL: os totais mudam sozinhos conforme você filtra."),
+        ("Cores", "Situação do prazo: vermelho = atrasado, amarelo = em risco, verde = no prazo/liberado, cinza = sem data. Folga em vermelho = estoura o prazo do cliente; em laranja = 0 a 3 dias de sobra."),
+        ("Faixas coloridas", "As faixas acima do cabeçalho agrupam as colunas: Identificação · Local e frete · Valores · Datas · Planejamento PCP · Situação."),
+    ]
+    r = 3
+    for titulo, texto in textos:
+        c1 = wc.cell(row=r, column=1, value=titulo)
+        c1.font = Font(bold=True, color="1B2A4A")
+        c1.alignment = Alignment(vertical="top")
+        c2 = wc.cell(row=r, column=2, value=texto)
+        c2.alignment = Alignment(wrap_text=True, vertical="top")
+        wc.row_dimensions[r].height = max(18, 15 * (len(texto) // 105 + 1))
+        r += 1
+    r += 1
+    wc.cell(row=r, column=1, value="Coluna").font = Font(bold=True, color="FFFFFF")
+    wc.cell(row=r, column=2, value="O que significa").font = Font(bold=True, color="FFFFFF")
+    for n in (1, 2):
+        wc.cell(row=r, column=n).fill = PatternFill(start_color="1B2A4A", end_color="1B2A4A", fill_type="solid")
+    for chave, cab, grupo, _larg, _fmt, expl in _COLUNAS_EXCEL_PEDIDOS:
+        r += 1
+        a = wc.cell(row=r, column=1, value=f"{cab}")
+        a.font = Font(bold=True, color=_CORES_GRUPO_EXCEL[grupo])
+        a.alignment = Alignment(vertical="top", wrap_text=True)
+        b = wc.cell(row=r, column=2, value=f"[{grupo.title()}] {expl}")
+        b.alignment = Alignment(wrap_text=True, vertical="top")
+        wc.row_dimensions[r].height = max(18, 15 * (len(expl) // 100 + 1))
+        for n in (1, 2):
+            wc.cell(row=r, column=n).border = Border(bottom=thin)
+
+    return wb, f"pedidos_listagem_geral_{agora:%d%m%Y_%H%M}.xlsx"
+
+
+def _responder_xlsx_pedidos_listagem(args, usuario_nome=""):
+    pedidos, filtros, selecao = _pedidos_para_excel_listagem(args)
+    wb, nome = _montar_xlsx_pedidos_listagem(pedidos, filtros, selecao, usuario_nome)
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    buffer.seek(0)
+    resposta = Response(buffer.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    resposta.headers["Content-Disposition"] = f"attachment; filename={nome}"
+    return resposta
+
+
+def _meses_disponiveis_excel():
+    """Meses que existem nos dados, por critério, com a contagem de pedidos —
+    alimenta as "pílulas" de mês do modal (ver /relatorios/listagem-pedidos/meses.json)."""
+    def lista(contagem):
+        return [{"v": f"{a:04d}-{m:02d}", "t": f"{MESES_PT[m - 1]}/{a}", "n": n} for (a, m), n in sorted(contagem.items())]
+    resultado = {}
+    for chave, col in (("inclusao", Pedido.data_inclusao_pedido), ("solicitada", Pedido.data_cliente)):
+        cont = {}
+        for ano, mes, n in db.session.query(extract("year", col), extract("month", col), func.count(Pedido.id)).filter(col.isnot(None)).group_by(extract("year", col), extract("month", col)).all():
+            cont[(int(ano), int(mes))] = n
+        sem = db.session.query(func.count(Pedido.id)).filter(col.is_(None)).scalar() or 0
+        resultado[chave] = {"meses": lista(cont), "sem": sem}
+    for chave, attr in _ATTR_ITEM_CRITERIO_EXCEL.items():
+        col = getattr(ItemPedido, attr)
+        pares = db.session.query(ItemPedido.pedido_id, extract("year", col), extract("month", col)).filter(col.isnot(None)).distinct().all()
+        por_mes = {}
+        for pid, ano, mes in pares:
+            por_mes.setdefault((int(ano), int(mes)), set()).add(pid)
+        sem = db.session.query(func.count(func.distinct(ItemPedido.pedido_id))).filter(col.is_(None)).scalar() or 0
+        resultado[chave] = {"meses": lista({k: len(v) for k, v in por_mes.items()}), "sem": sem}
+    por_mes = {}
+    for pid, sem_rot in db.session.query(ItemPedido.pedido_id, ItemPedido.planejamento_semanal).filter(ItemPedido.planejamento_semanal.isnot(None)).distinct().all():
+        ym = _mes_ano_da_semana_pcp(sem_rot)
+        if ym:
+            por_mes.setdefault(ym, set()).add(pid)
+    sem = db.session.query(func.count(func.distinct(ItemPedido.pedido_id))).filter(ItemPedido.planejamento_semanal.is_(None)).scalar() or 0
+    resultado["pcp"] = {"meses": lista({k: len(v) for k, v in por_mes.items()}), "sem": sem}
+    hoje = _hoje_brt()
+    resultado["hoje"] = f"{hoje.year:04d}-{hoje.month:02d}"
+    return resultado
+
+
 def _construir_backup_pedidos_wb():
     """Monta um Workbook com TODAS as colunas de cada tabela apagada por
     "/admin/zerar-dados" (uma aba cada), lendo as colunas direto do
@@ -26891,6 +27497,22 @@ def register_routes(app):
         query, _ = _filtrar_pedidos(request.args)
         linhas = _linhas_listagem_geral(query.all(), request.args)
         return _responder_xlsx_listagem_geral(linhas)
+
+    @app.route("/relatorios/listagem-pedidos.xlsx")
+    @login_required
+    def relatorio_listagem_pedidos_xlsx():
+        """Excel "Pedidos — 1 linha por pedido" da Listagem Geral (pedido do Bruno,
+        09/12/2026): todos os dados do pedido, sem listar produtos, com escolha de
+        VÁRIOS meses por tipo de data (inclusão, projeção PCP, data solicitada,
+        liberações). Ver _montar_xlsx_pedidos_listagem."""
+        return _responder_xlsx_pedidos_listagem(request.args, getattr(current_user, "nome", "") or "")
+
+    @app.route("/relatorios/listagem-pedidos/meses.json")
+    @login_required
+    def relatorio_listagem_pedidos_meses_json():
+        """Meses existentes nos dados (com nº de pedidos) por tipo de data — alimenta
+        as pílulas de mês do modal "Excel por pedido" da Listagem Geral."""
+        return jsonify(_meses_disponiveis_excel())
 
     @app.route("/relatorios/listagem-geral-semanal.pdf")
     @login_required

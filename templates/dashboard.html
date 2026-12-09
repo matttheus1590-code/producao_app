@@ -257,12 +257,16 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
     <a href="{{ url_for('relatorio_listagem_csv', **filtros) }}" class="btn btn-outline-secondary btn-sm">
       <i class="bi bi-filetype-csv"></i> CSV
     </a>
-    <a href="{{ url_for('relatorio_listagem_xlsx', **filtros) }}" class="btn btn-outline-secondary btn-sm">
+    <a href="{{ url_for('relatorio_listagem_xlsx', **filtros) }}" class="btn btn-outline-secondary btn-sm" title="Excel com 1 linha por produto (itens detalhados)">
       <i class="bi bi-file-earmark-excel"></i> Excel
     </a>
     <a href="{{ url_for('listagem_imprimir', auto=1, **filtros_paginacao) }}" target="_blank" rel="noopener" class="btn btn-outline-dark btn-sm" title="Imprime (ou salva em PDF) a listagem exatamente como está agora: mesmos filtros e mesma ordenação">
       <i class="bi bi-printer"></i> Imprimir
     </a>
+    <button type="button" class="btn btn-success btn-sm" data-bs-toggle="modal" data-bs-target="#modalExcelPedidos"
+            title="Excel gerencial com 1 linha por pedido (sem listar produtos) — dá para marcar vários meses de inclusão, projeção PCP, data solicitada etc.">
+      <i class="bi bi-file-earmark-spreadsheet"></i> Excel por pedido
+    </button>
     <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#modalRelatorioSemanalPCP">
       <i class="bi bi-file-earmark-pdf"></i> Emitir relatório
     </button>
@@ -375,6 +379,150 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
     </div>
   </div>
 </div>
+
+
+<!-- Modal "Excel por pedido" (pedido do Bruno, 09/12/2026): Excel gerencial com
+     1 linha por PEDIDO (sem listar produtos) e escolha de VÁRIOS meses por tipo
+     de data (projeção PCP, inclusão, data solicitada, liberações). As "pílulas"
+     de mês vêm de /relatorios/listagem-pedidos/meses.json (só meses que existem
+     nos dados, com o nº de pedidos). O que já estava filtrado na tela vem
+     marcado (mês PCP, mês de inclusão, mês de entrega) e os outros filtros
+     (cliente, vendedor, status...) seguem valendo. -->
+<div class="modal fade" id="modalExcelPedidos" tabindex="-1" aria-hidden="true"
+     data-url-meses="{{ url_for('relatorio_listagem_pedidos_meses_json') }}"
+     data-pre-pcp="{{ filtros.planejamento_mensal }}" data-pre-inclusao="{{ filtros.mes_inclusao }}" data-pre-solicitada="{{ filtros.mes_entrega_cliente }}">
+  <div class="modal-dialog modal-lg modal-dialog-scrollable">
+    <form class="modal-content" method="get" action="{{ url_for('relatorio_listagem_pedidos_xlsx') }}" id="formExcelPedidos">
+      <div class="modal-header">
+        <h5 class="modal-title"><i class="bi bi-file-earmark-spreadsheet"></i> Excel por pedido — 1 linha por pedido</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted mb-2">
+          Uma linha para <strong>cada pedido</strong>, com todos os dados (cliente, local e frete, valores, datas, planejamento PCP, situação do prazo, qualidade…) e
+          <strong>sem listar os produtos</strong>. Marque os <strong>meses</strong> de cada tipo de data — pode marcar vários, inclusive de anos diferentes.
+          O que ficar sem marcação não restringe nada.
+        </p>
+        <div id="excelPedidosCriterios"><div class="text-muted small py-3">Carregando meses…</div></div>
+        <div class="alert alert-light border small mt-3 mb-0">
+          <i class="bi bi-info-circle"></i>
+          Dentro do mesmo tipo de data vale <strong>“ou”</strong> (qualquer um dos meses marcados). Entre tipos diferentes vale <strong>“e”</strong>
+          (ex.: incluídos em out/nov <em>e</em> projetados no PCP para dez). Nas datas que ficam em cada item (PCP e liberações) o pedido entra se
+          <strong>qualquer item</strong> cair no mês. Os números ao lado de cada mês são pedidos existentes no sistema.
+          <span id="excelPedidosResumo" class="d-block mt-1 fw-semibold"></span>
+        </div>
+        {% if filtros.cliente or filtros.vendedor or filtros.status or filtros.estacao or filtros.busca or filtros.produto or filtros.regiao or filtros.data_inicio or filtros.data_fim or filtros.atrasados %}
+        <p class="text-muted small mt-2 mb-0"><i class="bi bi-funnel"></i> Vai respeitar também os outros filtros já aplicados na tela (cliente, vendedor, status, estação, busca…).</p>
+        {% endif %}
+        <input type="hidden" name="busca" value="{{ filtros.busca }}">
+        <input type="hidden" name="cliente" value="{{ filtros.cliente }}">
+        <input type="hidden" name="vendedor" value="{{ filtros.vendedor }}">
+        <input type="hidden" name="status" value="{{ filtros.status }}">
+        <input type="hidden" name="estacao" value="{{ filtros.estacao }}">
+        <input type="hidden" name="produto" value="{{ filtros.produto }}">
+        <input type="hidden" name="regiao" value="{{ filtros.regiao }}">
+        <input type="hidden" name="data_inicio" value="{{ filtros.data_inicio }}">
+        <input type="hidden" name="data_fim" value="{{ filtros.data_fim }}">
+        <input type="hidden" name="atrasados" value="{{ filtros.atrasados }}">
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline-secondary me-auto" id="excelPedidosLimparTudo">Limpar tudo</button>
+        <button type="button" class="btn btn-light" data-bs-dismiss="modal">Cancelar</button>
+        <button type="submit" class="btn btn-success"><i class="bi bi-download"></i> Gerar Excel</button>
+      </div>
+    </form>
+  </div>
+</div>
+<script>
+(function () {
+  var modal = document.getElementById("modalExcelPedidos");
+  if (!modal) return;
+  var CRITERIOS = [
+    ["pcp", "Projeção PCP", "Mês da semana planejada pelo PCP (Planejamento semanal)."],
+    ["inclusao", "Inclusão do pedido", "Mês em que o pedido foi incluído."],
+    ["solicitada", "Data solicitada pelo cliente", "Mês do prazo solicitado pelo cliente."],
+    ["lib_prevista", "Liberação prevista (PCP)", "Mês da liberação prevista pelo PCP."],
+    ["lib_real", "Liberação real (PCP)", "Mês em que o PCP liberou de fato."],
+    ["faturamento", "Liberação p/ faturamento", "Mês da liberação para faturamento."]
+  ];
+  var box = document.getElementById("excelPedidosCriterios"), resumo = document.getElementById("excelPedidosResumo");
+  var carregado = false, hoje = "";
+  function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
+  function mesMais(v, n) { var p = v.split("-"), d = new Date(+p[0], +p[1] - 1 + n, 1); return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2); }
+  function chips(c) { return box.querySelectorAll('input[name="m_' + c + '"]'); }
+  function atualizaResumo() {
+    var n = 0;
+    CRITERIOS.forEach(function (c) { if (box.querySelector('input[name="m_' + c[0] + '"]:checked')) n++; });
+    resumo.textContent = n ? (n + " tipo(s) de data com meses marcados.") : "Nenhum mês marcado: o Excel traz todos os pedidos (respeitando os outros filtros da tela).";
+    CRITERIOS.forEach(function (c) {
+      var k = box.querySelectorAll('input[name="m_' + c[0] + '"]:checked').length, el = document.getElementById("excelQtd_" + c[0]);
+      if (el) el.textContent = k ? (k + " marcado(s)") : "";
+    });
+  }
+  function marca(c, fn) { chips(c).forEach(function (i) { i.checked = fn(i.value); }); atualizaResumo(); }
+  function desenha(dados) {
+    hoje = dados.hoje;
+    var html = "";
+    CRITERIOS.forEach(function (c) {
+      var d = dados[c[0]] || {meses: [], sem: 0}, meses = d.meses.slice();
+      if (!meses.some(function (m) { return m.v === hoje; })) {
+        meses.push({v: hoje, t: hoje.slice(5) + "/" + hoje.slice(0, 4), n: 0});
+        meses.sort(function (a, b) { return a.v < b.v ? -1 : 1; });
+      }
+      html += '<div class="border rounded p-2 mb-2"><div class="d-flex flex-wrap align-items-center gap-2 mb-1">' +
+        '<strong>' + esc(c[1]) + '</strong><span class="small text-muted">' + esc(c[2]) + '</span>' +
+        '<span class="ms-auto small text-success fw-semibold" id="excelQtd_' + c[0] + '"></span></div>' +
+        '<div class="d-flex flex-wrap gap-1 mb-2">' +
+        '<button type="button" class="btn btn-sm btn-outline-secondary py-0" data-acao="atual" data-c="' + c[0] + '">Mês atual</button>' +
+        '<button type="button" class="btn btn-sm btn-outline-secondary py-0" data-acao="prox3" data-c="' + c[0] + '">Mês atual + 2 próximos</button>' +
+        '<button type="button" class="btn btn-sm btn-outline-secondary py-0" data-acao="todos" data-c="' + c[0] + '">Todos</button>' +
+        '<button type="button" class="btn btn-sm btn-outline-secondary py-0" data-acao="limpar" data-c="' + c[0] + '">Limpar</button></div>' +
+        '<div class="d-flex flex-wrap gap-1" style="max-height:110px;overflow:auto">';
+      meses.forEach(function (m) {
+        var id = "exp_" + c[0] + "_" + m.v;
+        html += '<input type="checkbox" class="btn-check" autocomplete="off" name="m_' + c[0] + '" value="' + m.v + '" id="' + id + '">' +
+          '<label class="btn btn-sm btn-outline-primary" for="' + id + '">' + esc(m.t) + ' <span class="badge text-bg-light ms-1">' + m.n + '</span></label>';
+      });
+      if (d.sem) {
+        var ids = "exp_" + c[0] + "_sem";
+        html += '<input type="checkbox" class="btn-check" autocomplete="off" name="m_' + c[0] + '" value="sem" id="' + ids + '">' +
+          '<label class="btn btn-sm btn-outline-secondary" for="' + ids + '">Sem data <span class="badge text-bg-light ms-1">' + d.sem + '</span></label>';
+      }
+      html += '</div></div>';
+    });
+    box.innerHTML = html;
+    var pre = {pcp: modal.dataset.prePcp, inclusao: modal.dataset.preInclusao, solicitada: modal.dataset.preSolicitada};
+    Object.keys(pre).forEach(function (k) {
+      if (!pre[k]) return;
+      var i = box.querySelector('input[name="m_' + k + '"][value="' + pre[k] + '"]');
+      if (i) i.checked = true;
+    });
+    atualizaResumo();
+  }
+  modal.addEventListener("show.bs.modal", function () {
+    if (carregado) return;
+    carregado = true;
+    fetch(modal.dataset.urlMeses, {credentials: "same-origin"}).then(function (r) { return r.json(); }).then(desenha).catch(function () {
+      carregado = false;
+      box.innerHTML = '<div class="text-danger small py-3">Não consegui carregar os meses agora. Feche e abra de novo.</div>';
+    });
+  });
+  box.addEventListener("change", atualizaResumo);
+  box.addEventListener("click", function (ev) {
+    var b = ev.target.closest("button[data-acao]");
+    if (!b) return;
+    var c = b.dataset.c, a = b.dataset.acao;
+    if (a === "atual") marca(c, function (v) { return v === hoje; });
+    else if (a === "prox3") marca(c, function (v) { return v === hoje || v === mesMais(hoje, 1) || v === mesMais(hoje, 2); });
+    else if (a === "todos") marca(c, function (v) { return v !== "sem"; });
+    else marca(c, function () { return false; });
+  });
+  document.getElementById("excelPedidosLimparTudo").addEventListener("click", function () {
+    box.querySelectorAll("input.btn-check:checked").forEach(function (i) { i.checked = false; });
+    atualizaResumo();
+  });
+})();
+</script>
 
 <script>
 // Semana 05 só existe nos meses com 5 quartas-feiras (regra do Bruno, 30/10/2026).
