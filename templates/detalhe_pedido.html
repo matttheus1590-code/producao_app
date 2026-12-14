@@ -64,7 +64,7 @@
       </div>
     </div>
     <div class="pg-acoes">
-      <a href="{{ url_for('dashboard', busca=pedido.pedido_venda) if pedido.pedido_venda else url_for('dashboard') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-left"></i> Voltar</a>
+      <a href="{{ url_for('dashboard', busca=pedido.pedido_venda) if pedido.pedido_venda else url_for('dashboard') }}" class="btn btn-outline-secondary btn-sm" data-voltar-listagem title="Volta para a Listagem Geral no ponto em que você estava"><i class="bi bi-arrow-left"></i> Voltar</a>
       <a href="{{ url_for('espelho_pedido_pdf', pedido_id=pedido.id) }}" class="btn btn-outline-danger btn-sm" target="_blank">🖨️ Espelho PDF</a>
       <div class="btn-group pptx-botao">
         <button type="button" class="btn btn-warning btn-sm dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false" title="Gera uma apresentação PowerPoint já com números, projeções e riscos">📊 Apresentação (PowerPoint)</button>
@@ -397,6 +397,26 @@
     });
     if (vazio) vazio.classList.toggle("d-none", n > 0);
   });
+})();
+</script>
+<script>
+/* volta-ao-ponto (lado do pedido): o botão "Voltar" leva de volta à Listagem Geral exatamente como estava (filtros, página e rolagem). */
+(function () {
+  try {
+    var s = JSON.parse(sessionStorage.getItem("listagemRetorno") || "null");
+    if (!s || !s.url || s.url.charAt(0) !== "/" || s.url.charAt(1) === "/" || Date.now() - (s.t || 0) > 3 * 3600 * 1000) return;
+    document.querySelectorAll("a[data-voltar-listagem]").forEach(function (a) {
+      a.setAttribute("href", s.url);
+      a.addEventListener("click", function () {
+        try { s.voltou = Date.now(); sessionStorage.setItem("listagemRetorno", JSON.stringify(s)); } catch (e) {}
+      });
+    });
+    // excluir o pedido também volta para a listagem: marca para ela reabrir no mesmo ponto
+    document.addEventListener("submit", function (ev) {
+      var b = ev.submitter;
+      if (b && b.name === "excluir_confirmado") { try { s.voltou = Date.now(); sessionStorage.setItem("listagemRetorno", JSON.stringify(s)); } catch (e) {} }
+    });
+  } catch (e) {}
 })();
 </script>
 {% endblock %}

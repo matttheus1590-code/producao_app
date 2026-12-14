@@ -90,7 +90,12 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
   <div class="row g-2 align-items-end">
     <div class="col-12 col-lg-4">
       <label class="form-label small text-muted mb-1">🔎 Buscar</label>
-      <input type="search" class="form-control form-control-sm" name="busca" value="{{ filtros.busca }}" placeholder="Pedido, produto ou cliente…" autocomplete="off">
+      {# Histórico das últimas pesquisas (pedido do Bruno): fica guardado neste navegador, por usuário — ver script "hist-pesquisas" no fim da página. #}
+      <div class="hp-wrap" id="hpWrap">
+        <input type="search" class="form-control form-control-sm" name="busca" value="{{ filtros.busca }}" placeholder="Pedido, produto ou cliente…" autocomplete="off">
+        <button type="button" class="hp-btn" id="hpBtn" title="Últimas pesquisas" aria-label="Mostrar as últimas pesquisas" aria-expanded="false">🕘</button>
+        <div class="hp-painel" id="hpPainel" hidden role="listbox" aria-label="Últimas pesquisas"></div>
+      </div>
     </div>
     <div class="col-6 col-lg">
       <label class="form-label small text-muted mb-1">🧑‍💼 Vendedor</label>
@@ -1056,6 +1061,228 @@ document.addEventListener("click", function (ev) {
     box.addEventListener("hidden.bs.dropdown", function () { if (alterado) { alterado = false; var f = box.closest("form"); if (f) f.requestSubmit(); } });
     atualizar();
   });
+})();
+</script>
+<style>
+/* Histórico das últimas pesquisas (campo Buscar) */
+.hp-wrap { position: relative; }
+.hp-wrap > input[type=search] { padding-right: 2.2rem; }
+.hp-btn { position: absolute; top: 50%; right: 1.7rem; transform: translateY(-50%); border: 0; background: transparent; padding: 0 .25rem; font-size: .85rem; line-height: 1; opacity: .65; cursor: pointer; }
+.hp-btn:hover, .hp-btn[aria-expanded="true"] { opacity: 1; }
+.hp-painel { position: absolute; z-index: 1060; left: 0; right: 0; top: calc(100% + 4px); min-width: 20rem; max-height: 22rem; overflow-y: auto; background: #fff; border: 1px solid #cfd8e6; border-radius: .6rem; box-shadow: 0 .6rem 1.4rem rgba(16,24,40,.18); padding: .35rem; }
+.hp-painel[hidden] { display: none; }
+.hp-tit { display: flex; justify-content: space-between; align-items: center; padding: .15rem .4rem .35rem; font-size: .72rem; text-transform: uppercase; letter-spacing: .04em; color: #6b7280; font-weight: 700; }
+.hp-tit button { border: 0; background: transparent; color: #dc3545; font-size: .72rem; text-transform: none; letter-spacing: 0; padding: 0; cursor: pointer; }
+.hp-item { display: flex; align-items: flex-start; gap: .35rem; border-radius: .45rem; }
+.hp-item:hover, .hp-item:focus-within { background: #eef4ff; }
+.hp-ir { flex: 1 1 auto; min-width: 0; text-align: left; border: 0; background: transparent; padding: .35rem .5rem; cursor: pointer; font-size: .85rem; color: #1b2a4a; }
+.hp-ir:focus { outline: none; }
+.hp-busca { font-weight: 700; }
+.hp-chip { display: inline-block; margin: .1rem .25rem 0 0; padding: .05rem .45rem; border-radius: 1rem; background: #e9eef7; color: #44506a; font-size: .72rem; }
+.hp-quando { display: block; margin-top: .1rem; font-size: .68rem; color: #94a3b8; }
+.hp-x { flex: 0 0 auto; border: 0; background: transparent; color: #94a3b8; font-size: 1rem; line-height: 1; padding: .3rem .5rem; cursor: pointer; border-radius: .4rem; }
+.hp-x:hover { color: #dc3545; background: #fde8ea; }
+.hp-vazio { padding: .6rem .6rem; font-size: .8rem; color: #6b7280; }
+/* Linha do pedido que acabou de ser aberto — destaque rápido ao voltar para a listagem */
+@keyframes lr-pisca { 0%, 60% { box-shadow: inset 0 0 0 9999px rgba(255, 213, 79, .55); } 100% { box-shadow: inset 0 0 0 9999px rgba(255, 213, 79, 0); } }
+tr.linha-retorno > td { animation: lr-pisca 3.2s ease-out 1; }
+</style>
+<script>
+/* hist-pesquisas — Histórico das últimas pesquisas da Listagem Geral.
+   Grava (neste navegador, separado por usuário) cada combinação de filtros usada; ao clicar no campo
+   Buscar (ou no relógio) aparece a lista para repetir a pesquisa com um clique. */
+(function () {
+  var form = document.getElementById("formFiltrosListagem");
+  var wrap = document.getElementById("hpWrap");
+  if (!form || !wrap) return;
+  var input = form.querySelector("input[name=busca]");
+  var painel = document.getElementById("hpPainel");
+  var btn = document.getElementById("hpBtn");
+  var KEY = "listagemHistoricoPesquisas:{{ current_user.id }}";
+  var MAX = 12;
+  var IGNORAR = { visao: 1, painel_mes: 1, page: 1, sort: 1, dir: 1 };
+
+  function ler() { try { var v = JSON.parse(localStorage.getItem(KEY) || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+  function gravar(l) { try { localStorage.setItem(KEY, JSON.stringify(l.slice(0, MAX))); } catch (e) {} }
+
+  // nomes dos campos (o próprio rótulo que está na tela) e dos valores (texto da opção, quando for lista)
+  var campos = {};
+  Array.prototype.forEach.call(form.elements, function (el) {
+    if (!el.name || campos[el.name]) return;
+    var col = el.closest("[class*=col-]");
+    var lab = col ? col.querySelector("label") : null;
+    var nome = lab ? lab.textContent.replace(/^[^A-Za-zÀ-ú0-9]+/, "").trim() : el.name.replace(/_/g, " ");
+    campos[el.name] = { nome: nome, el: el };
+  });
+  function valorLegivel(nome, v) {
+    var c = campos[nome];
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v.slice(8) + "/" + v.slice(5, 7) + "/" + v.slice(0, 4);
+    if (c && c.el && c.el.tagName === "SELECT") {
+      var o = Array.prototype.find.call(c.el.options, function (op) { return op.value === v; });
+      if (o) return o.textContent.trim();
+    }
+    return v.split(",").join(", ");
+  }
+  function chaveAtual(params) {
+    var p = new URLSearchParams();
+    params.forEach(function (kv) { p.append(kv[0], kv[1]); });
+    return p.toString();
+  }
+  // lê os filtros que estão no endereço da página (é o que o botão Filtrar sempre gera)
+  function filtrosDoEndereco() {
+    var sp = new URLSearchParams(window.location.search), lista = [], tem = false;
+    sp.forEach(function (v, k) {
+      if (!campos[k] || v === "") return;
+      lista.push([k, v]);
+      if (!IGNORAR[k]) tem = true;
+    });
+    return tem ? lista : null;
+  }
+  function registrar() {
+    var nav = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {};
+    if (nav.type === "back_forward") return;
+    var f = filtrosDoEndereco();
+    if (!f) return;
+    var qs = chaveAtual(f);
+    var lista = ler().filter(function (x) { return x.qs !== qs; });
+    lista.unshift({ qs: qs, t: Date.now() });
+    gravar(lista);
+  }
+
+  function quando(t) {
+    var d = new Date(t), hoje = new Date(), pad = function (n) { return String(n).padStart(2, "0"); };
+    var hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+    if (d.toDateString() === hoje.toDateString()) return "hoje " + hm;
+    var ont = new Date(); ont.setDate(ont.getDate() - 1);
+    if (d.toDateString() === ont.toDateString()) return "ontem " + hm;
+    return pad(d.getDate()) + "/" + pad(d.getMonth() + 1) + " " + hm;
+  }
+  function esc(t) { var d = document.createElement("div"); d.textContent = t; return d.innerHTML; }
+  function descrever(qs) {
+    var sp = new URLSearchParams(qs), busca = "", chips = [];
+    sp.forEach(function (v, k) {
+      if (IGNORAR[k] || !campos[k]) return;
+      if (k === "busca") { busca = v; return; }
+      chips.push(campos[k].nome + ": " + valorLegivel(k, v));
+    });
+    return { busca: busca, chips: chips };
+  }
+
+  function desenhar() {
+    var lista = ler(), digitado = (input.value || "").trim().toLowerCase();
+    var itens = lista.map(function (x, i) { var d = descrever(x.qs); return { i: i, x: x, d: d, txt: (d.busca + " " + d.chips.join(" ")).toLowerCase() }; });
+    if (digitado) itens = itens.filter(function (it) { return it.txt.indexOf(digitado) >= 0; });
+    var h = '<div class="hp-tit"><span>🕘 Últimas pesquisas</span>' + (lista.length ? '<button type="button" data-hp-limpar>Limpar histórico</button>' : "") + "</div>";
+    if (!itens.length) {
+      h += '<div class="hp-vazio">' + (lista.length ? "Nenhuma pesquisa anterior combina com o que você digitou." : "Ainda não há pesquisas. Use os filtros e clique em <b>Filtrar</b>: elas aparecem aqui.") + "</div>";
+    } else {
+      itens.forEach(function (it) {
+        var corpo = it.d.busca ? '<span class="hp-busca">“' + esc(it.d.busca) + '”</span> ' : "";
+        corpo += it.d.chips.map(function (c) { return '<span class="hp-chip">' + esc(c) + "</span>"; }).join("");
+        if (!corpo) corpo = "<i>(sem texto)</i>";
+        h += '<div class="hp-item" role="option"><button type="button" class="hp-ir" data-hp-ir="' + it.i + '">' + corpo + '<span class="hp-quando">' + quando(it.x.t) + '</span></button><button type="button" class="hp-x" data-hp-x="' + it.i + '" title="Remover esta pesquisa do histórico" aria-label="Remover">×</button></div>';
+      });
+    }
+    painel.innerHTML = h;
+  }
+  function abrir() { desenhar(); painel.hidden = false; btn.setAttribute("aria-expanded", "true"); }
+  function fechar() { painel.hidden = true; btn.setAttribute("aria-expanded", "false"); }
+
+  painel.addEventListener("click", function (ev) {
+    var ir = ev.target.closest("[data-hp-ir]"), x = ev.target.closest("[data-hp-x]");
+    var lista = ler();
+    if (ir) {
+      var e = lista[parseInt(ir.getAttribute("data-hp-ir"), 10)];
+      if (e) window.location.href = (form.getAttribute("action") || window.location.pathname) + "?" + e.qs;
+    } else if (x) {
+      lista.splice(parseInt(x.getAttribute("data-hp-x"), 10), 1);
+      gravar(lista); desenhar();
+    } else if (ev.target.closest("[data-hp-limpar]")) {
+      gravar([]); desenhar();
+    }
+  });
+  input.addEventListener("focus", abrir);
+  input.addEventListener("click", function () { if (painel.hidden) abrir(); });
+  input.addEventListener("input", function () { if (!painel.hidden) desenhar(); });
+  input.addEventListener("keydown", function (ev) {
+    if (ev.key === "ArrowDown") { if (painel.hidden) abrir(); var p = painel.querySelector(".hp-ir"); if (p) { ev.preventDefault(); p.focus(); } }
+    else if (ev.key === "Escape") { fechar(); }
+  });
+  painel.addEventListener("keydown", function (ev) {
+    var b = Array.prototype.slice.call(painel.querySelectorAll(".hp-ir")), i = b.indexOf(document.activeElement);
+    if (ev.key === "ArrowDown" && i >= 0) { ev.preventDefault(); (b[i + 1] || b[0]).focus(); }
+    else if (ev.key === "ArrowUp" && i >= 0) { ev.preventDefault(); if (i === 0) input.focus(); else b[i - 1].focus(); }
+    else if (ev.key === "Escape") { fechar(); input.focus(); }
+  });
+  btn.addEventListener("click", function () { if (painel.hidden) { abrir(); input.focus(); } else { fechar(); } });
+  document.addEventListener("click", function (ev) { if (!wrap.contains(ev.target)) fechar(); });
+  registrar();
+})();
+</script>
+<script>
+/* volta-ao-ponto — ao abrir um pedido (ver/editar) a Listagem Geral guarda os filtros, a página e a posição da rolagem;
+   ao voltar (botão Voltar do pedido, seta do navegador ou depois de excluir) ela reabre no mesmo ponto e pisca a linha do pedido. */
+(function () {
+  var KEY = "listagemRetorno";
+  var tabela = document.getElementById("listagemGeralWrap");
+  var atual = function () { return window.location.pathname + window.location.search; };
+  function guardar(href, via) {
+    try {
+      sessionStorage.setItem(KEY, JSON.stringify({
+        url: atual(), y: window.scrollY, wt: tabela ? tabela.scrollTop : 0, wl: tabela ? tabela.scrollLeft : 0,
+        href: href || "", via: via || "abrir", t: Date.now()
+      }));
+    } catch (e) {}
+  }
+  // abre pedido: clique no ícone (ver/editar) ou na própria linha
+  document.addEventListener("click", function (ev) {
+    if (!tabela || !tabela.contains(ev.target)) return;
+    var a = ev.target.closest("a[href]");
+    if (a && /\/pedidos\/\d+/.test(a.getAttribute("href"))) { guardar(a.getAttribute("href"), "abrir"); return; }
+    var tr = ev.target.closest("tr.linha-clicavel");
+    if (tr && !ev.target.closest("a, button, input, select, textarea, label") && tr.dataset.href) guardar(tr.dataset.href, "abrir");
+  }, true);
+  var baixa = document.getElementById("formBaixaPedido");
+  if (baixa) baixa.addEventListener("submit", function () { guardar("", "baixa"); });
+
+  function caminho(h) { var m = /\/pedidos\/(\d+)/.exec(h || ""); return m ? m[1] : ""; }
+  function restaurar() {
+    var s = null;
+    try { s = JSON.parse(sessionStorage.getItem(KEY) || "null"); } catch (e) { s = null; }
+    if (!s || !s.url) return;
+    var idade = Date.now() - (s.t || 0);
+    if (idade > 3 * 3600 * 1000) { try { sessionStorage.removeItem(KEY); } catch (e) {} return; }
+    var nav = (performance.getEntriesByType && performance.getEntriesByType("navigation")[0]) || {};
+    var ref = "";
+    try { ref = document.referrer ? new URL(document.referrer).pathname : ""; } catch (e) {}
+    var veioDoPedido = /^\/pedidos\/\d+/.test(ref) || (s.voltou && Date.now() - s.voltou < 3 * 3600 * 1000);
+    var seguro = s.url.charAt(0) === "/" && s.url.charAt(1) !== "/";
+    if (s.url !== atual()) {
+      // voltou para a listagem "limpa" (ex.: depois de excluir): reabre com os mesmos filtros
+      if (seguro && veioDoPedido && window.location.search === "") window.location.replace(s.url);
+      return;
+    }
+    var ok = nav.type === "back_forward" || veioDoPedido || (s.via === "baixa" && idade < 120000);
+    if (!ok) return;
+    try { sessionStorage.removeItem(KEY); } catch (e) {}
+    try { history.scrollRestoration = "manual"; } catch (e) {}
+    var aplicar = function () {
+      window.scrollTo(0, s.y || 0);
+      if (tabela) { tabela.scrollTop = s.wt || 0; tabela.scrollLeft = s.wl || 0; }
+    };
+    aplicar();
+    window.addEventListener("load", function () { aplicar(); setTimeout(aplicar, 150); });
+    if (s.href) {
+      var alvo = caminho(s.href);
+      document.querySelectorAll("tr.linha-clicavel").forEach(function (tr) {
+        if (alvo && tr.dataset.href && caminho(tr.dataset.href) === alvo) {
+          tr.classList.add("linha-retorno");
+          setTimeout(function () { tr.classList.remove("linha-retorno"); }, 3600);
+        }
+      });
+    }
+  }
+  restaurar();
 })();
 </script>
 {% endblock %}

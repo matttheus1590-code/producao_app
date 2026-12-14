@@ -288,7 +288,7 @@
       <div class="ep-barra-fixa">
         <div class="ep-barra-info">💡 As alterações só são gravadas ao clicar em <b>Salvar</b>.</div>
         <div class="d-flex gap-2 flex-wrap">
-          <a href="{{ url_for('dashboard') }}" class="btn btn-outline-secondary">↩️ Voltar ao painel</a>
+          <a href="{{ url_for('dashboard') }}" class="btn btn-outline-secondary" data-voltar-listagem title="Volta para a Listagem Geral no ponto em que você estava">↩️ Voltar à listagem</a>
           <button type="submit" name="excluir_confirmado" formaction="{{ url_for('excluir_pedido', pedido_id=pedido.id) }}"
                   class="btn btn-outline-danger" onclick="return confirm('Excluir este pedido definitivamente?')">🗑️ Excluir</button>
           <button type="submit" class="btn btn-primary px-4">💾 Salvar alterações</button>
@@ -450,6 +450,26 @@
   container.addEventListener('input', function(e) { atualizarTotal(); });
   const com = $('epValorComercial'); if (com) com.addEventListener('input', atualizarTotal);
   atualizarTotal(); atualizarDatas(); atualizarFrete();
+})();
+</script>
+<script>
+/* volta-ao-ponto (lado do pedido): o botão "Voltar" leva de volta à Listagem Geral exatamente como estava (filtros, página e rolagem). */
+(function () {
+  try {
+    var s = JSON.parse(sessionStorage.getItem("listagemRetorno") || "null");
+    if (!s || !s.url || s.url.charAt(0) !== "/" || s.url.charAt(1) === "/" || Date.now() - (s.t || 0) > 3 * 3600 * 1000) return;
+    document.querySelectorAll("a[data-voltar-listagem]").forEach(function (a) {
+      a.setAttribute("href", s.url);
+      a.addEventListener("click", function () {
+        try { s.voltou = Date.now(); sessionStorage.setItem("listagemRetorno", JSON.stringify(s)); } catch (e) {}
+      });
+    });
+    // excluir o pedido também volta para a listagem: marca para ela reabrir no mesmo ponto
+    document.addEventListener("submit", function (ev) {
+      var b = ev.submitter;
+      if (b && b.name === "excluir_confirmado") { try { s.voltou = Date.now(); sessionStorage.setItem("listagemRetorno", JSON.stringify(s)); } catch (e) {} }
+    });
+  } catch (e) {}
 })();
 </script>
 {% endblock %}
