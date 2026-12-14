@@ -76,6 +76,25 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
 </div>
 {% endmacro %}
 
+{# Seletor de VÁRIOS meses / ano todo (pedido do Bruno, 14/12/2026). Grava no campo oculto "AAAA-MM,AAAA-MM" ou "AAAA" (ano inteiro). #}
+{% macro multi_mes(nome, rotulo_todos, atual) %}
+<div class="dropdown mm-multi" data-mm data-todos="{{ rotulo_todos }}">
+  <button type="button" class="form-select form-select-sm text-start mm-btn" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false"><span class="mm-txt">{{ rotulo_todos }}</span></button>
+  <div class="dropdown-menu mm-menu p-2">
+    <div class="mm-topo">
+      <button type="button" class="mm-nav" data-mm-ano="-1" aria-label="Ano anterior">‹</button>
+      <b class="mm-ano-txt"></b>
+      <button type="button" class="mm-nav" data-mm-ano="1" aria-label="Próximo ano">›</button>
+      <label class="mm-ano-todo"><input type="checkbox" class="form-check-input mm-chk-ano"> Ano todo</label>
+    </div>
+    <div class="mm-grid"></div>
+    <div class="mm-acoes"><button type="button" class="btn btn-link btn-sm p-0" data-mm-atual>Mês atual</button><button type="button" class="btn btn-link btn-sm p-0" data-mm-limpar>Limpar</button></div>
+    <div class="mm-dica">Marque quantos meses quiser, de anos diferentes.</div>
+  </div>
+  <input type="hidden" name="{{ nome }}" value="{{ atual or '' }}">
+</div>
+{% endmacro %}
+
 {# ---------- 1. Barra de filtros/busca — no topo de tudo (pedido 23/10/2026) ---------- #}
 <form id="formFiltrosListagem" class="filtros-barra mb-3" method="get">
   {# Quadrante "Sem planejamento PCP" não tem campo próprio no formulário
@@ -124,7 +143,7 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
 
   <div class="collapse {% if n_filtros_avancados %}show{% endif %}" id="filtrosAvancados">
     <div class="row g-2 align-items-end pt-2 mt-2 border-top">
-      <div class="col-6 col-lg-3">
+      <div class="col-6 col-lg-2">
         <label class="form-label small text-muted mb-1">📦 Produto</label>
         <input type="text" class="form-control form-control-sm" name="produto" value="{{ filtros.produto }}">
       </div>
@@ -143,17 +162,17 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
           {{ opcoes_semanas(GO_SEMANAS_PCP_GRUPOS, filtros.planejamento_semanal) }}
         </select>
       </div>
-      <div class="col-6 col-lg-2">
+      <div class="col-6 col-lg-3">
         <label class="form-label small text-muted mb-1">🗓️ Planejamento mensal (PCP)</label>
-        <input type="month" class="form-control form-control-sm" name="planejamento_mensal" value="{{ filtros.planejamento_mensal }}">
+        {{ multi_mes('planejamento_mensal', 'Todos os meses', filtros.planejamento_mensal) }}
       </div>
       <div class="col-6 col-lg-3">
         <label class="form-label small text-muted mb-1">🆕 Pedidos incluídos no mês</label>
-        <input type="month" class="form-control form-control-sm" name="mes_inclusao" value="{{ filtros.mes_inclusao }}">
+        {{ multi_mes('mes_inclusao', 'Todos os meses', filtros.mes_inclusao) }}
       </div>
       <div class="col-6 col-lg-3">
         <label class="form-label small text-muted mb-1">🚚 Entrega solicitada no mês</label>
-        <input type="month" class="form-control form-control-sm" name="mes_entrega_cliente" value="{{ filtros.mes_entrega_cliente }}">
+        {{ multi_mes('mes_entrega_cliente', 'Todos os meses', filtros.mes_entrega_cliente) }}
       </div>
       <div class="col-12 col-lg-3">
         <div class="form-check form-switch">
@@ -499,8 +518,13 @@ R$ {{ "{:,.2f}".format(v).replace(",", "X").replace(".", ",").replace("X", ".") 
     var pre = {pcp: modal.dataset.prePcp, inclusao: modal.dataset.preInclusao, solicitada: modal.dataset.preSolicitada};
     Object.keys(pre).forEach(function (k) {
       if (!pre[k]) return;
-      var i = box.querySelector('input[name="m_' + k + '"][value="' + pre[k] + '"]');
-      if (i) i.checked = true;
+      // a tela pode ter vários meses ("2026-11,2026-12") ou o ano todo ("2026")
+      pre[k].split(",").forEach(function (tok) {
+        tok = tok.trim();
+        if (!tok) return;
+        var sel = /^\d{4}$/.test(tok) ? 'input[name="m_' + k + '"][value^="' + tok + '-"]' : 'input[name="m_' + k + '"][value="' + tok + '"]';
+        box.querySelectorAll(sel).forEach(function (i) { i.checked = true; });
+      });
     });
     atualizaResumo();
   }
@@ -941,7 +965,7 @@ document.addEventListener("click", function (ev) {
 (function() {
   const f = document.getElementById("formFiltrosListagem");
   if (!f) return;
-  f.querySelectorAll("select, input[type=date], input[type=month], input[type=checkbox]:not(.ms-chk)").forEach(function(el) {
+  f.querySelectorAll("select, input[type=date], input[type=month], input[type=checkbox]:not(.ms-chk):not(.mm-chk-ano)").forEach(function(el) {
     el.addEventListener("change", function() { f.requestSubmit(); });
   });
 })();
@@ -1121,7 +1145,10 @@ tr.linha-retorno > td { animation: lr-pisca 3.2s ease-out 1; }
       var o = Array.prototype.find.call(c.el.options, function (op) { return op.value === v; });
       if (o) return o.textContent.trim();
     }
-    return v.split(",").join(", ");
+    return v.split(",").map(function (t) {
+      t = t.trim();
+      return /^\d{4}$/.test(t) ? "Ano " + t : (/^\d{4}-\d{2}$/.test(t) ? t.slice(5) + "/" + t.slice(0, 4) : t);
+    }).join(", ");
   }
   function chaveAtual(params) {
     var p = new URLSearchParams();
@@ -1283,6 +1310,114 @@ tr.linha-retorno > td { animation: lr-pisca 3.2s ease-out 1; }
     }
   }
   restaurar();
+})();
+</script>
+<style>
+/* Seletor de vários meses / ano todo (filtros "Mais filtros") */
+.mm-multi { position: relative; }
+.mm-btn.mm-ativo { border-color: #0d6efd; background-color: #eef4ff; font-weight: 600; }
+.mm-menu { width: 18.5rem; max-width: 92vw; }
+.mm-topo { display: flex; align-items: center; gap: .4rem; margin-bottom: .45rem; }
+.mm-ano-txt { min-width: 3rem; text-align: center; font-size: 1rem; }
+.mm-nav { border: 1px solid #cfd8e6; background: #fff; border-radius: .4rem; width: 1.9rem; height: 1.9rem; line-height: 1; font-size: 1.1rem; cursor: pointer; }
+.mm-nav:hover { background: #eef4ff; }
+.mm-ano-todo { margin-left: auto; display: flex; align-items: center; gap: .35rem; font-size: .82rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.mm-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: .3rem; }
+.mm-mes { border: 1px solid #d5dce8; background: #fff; border-radius: .45rem; padding: .35rem 0; font-size: .85rem; cursor: pointer; color: #1b2a4a; }
+.mm-mes:hover { background: #eef4ff; }
+.mm-mes.ativo { background: #0d6efd; border-color: #0d6efd; color: #fff; font-weight: 700; }
+.mm-mes.mm-atual:not(.ativo) { box-shadow: inset 0 0 0 2px #fbbf24; }
+.mm-acoes { display: flex; justify-content: space-between; margin-top: .5rem; font-size: .82rem; }
+.mm-dica { margin-top: .35rem; font-size: .72rem; color: #94a3b8; }
+</style>
+<script>
+/* mm — seletor de vários meses / ano todo. Cada filtro grava no campo oculto: "AAAA-MM,AAAA-MM" ou "AAAA" (ano inteiro).
+   Ao fechar a lista, a listagem é filtrada (igual aos filtros Estação/Status/Região). */
+(function () {
+  var NOMES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+  var hoje = new Date(), AGORA = hoje.getFullYear() * 100 + (hoje.getMonth() + 1);
+  var pad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+  document.querySelectorAll("[data-mm]").forEach(function (box) {
+    var hid = box.querySelector("input[type=hidden]"), txt = box.querySelector(".mm-txt"), btn = box.querySelector(".mm-btn");
+    var grid = box.querySelector(".mm-grid"), anoTxt = box.querySelector(".mm-ano-txt"), chkAno = box.querySelector(".mm-chk-ano");
+    var sel = {};                 // "AAAA-MM" -> true
+    var ano = hoje.getFullYear(), alterado = false;
+
+    (hid.value || "").split(",").forEach(function (tok) {
+      tok = tok.trim();
+      var m;
+      if ((m = /^(\d{4})$/.exec(tok))) { for (var i = 1; i <= 12; i++) sel[m[1] + "-" + pad2(i)] = true; }
+      else if ((m = /^(\d{4})-(\d{1,2})$/.exec(tok)) && +m[2] >= 1 && +m[2] <= 12) { sel[m[1] + "-" + pad2(+m[2])] = true; }
+    });
+    var primeiro = Object.keys(sel).sort()[0];
+    if (primeiro) ano = parseInt(primeiro.slice(0, 4), 10);
+
+    function porAno() {
+      var r = {};
+      Object.keys(sel).sort().forEach(function (k) { var a = k.slice(0, 4); (r[a] = r[a] || []).push(parseInt(k.slice(5), 10)); });
+      return r;
+    }
+    function serializar() {
+      var r = porAno(), out = [];
+      Object.keys(r).forEach(function (a) {
+        if (r[a].length === 12) out.push(a); else r[a].forEach(function (m) { out.push(a + "-" + pad2(m)); });
+      });
+      return out.join(",");
+    }
+    function resumo() {
+      var r = porAno(), anos = Object.keys(r), total = Object.keys(sel).length;
+      if (!total) return box.dataset.todos;
+      if (total === 1) { var k = Object.keys(sel)[0]; return k.slice(5) + "/" + k.slice(0, 4); }
+      var partes = anos.map(function (a) {
+        if (r[a].length === 12) return "Ano " + a;
+        var n = r[a].map(function (m) { return NOMES[m - 1]; });
+        return (n.length === 1 ? n[0] : n.slice(0, -1).join(", ") + " e " + n[n.length - 1]) + "/" + a;
+      });
+      var t = partes.join(" · ");
+      return t.length > 26 ? total + " meses selecionados" : t;
+    }
+    function desenhar() {
+      anoTxt.textContent = ano;
+      var todos = true;
+      grid.innerHTML = "";
+      for (var m = 1; m <= 12; m++) {
+        var k = ano + "-" + pad2(m), b = document.createElement("button");
+        b.type = "button"; b.className = "mm-mes" + (sel[k] ? " ativo" : "") + (ano * 100 + m === AGORA ? " mm-atual" : "");
+        b.textContent = NOMES[m - 1]; b.dataset.k = k;
+        grid.appendChild(b);
+        if (!sel[k]) todos = false;
+      }
+      chkAno.checked = todos;
+    }
+    function atualizar() {
+      hid.value = serializar();
+      txt.textContent = resumo();
+      btn.title = resumo();
+      btn.classList.toggle("mm-ativo", Object.keys(sel).length > 0);
+      desenhar();
+    }
+    grid.addEventListener("click", function (ev) {
+      var b = ev.target.closest(".mm-mes"); if (!b) return;
+      if (sel[b.dataset.k]) delete sel[b.dataset.k]; else sel[b.dataset.k] = true;
+      alterado = true; atualizar();
+    });
+    chkAno.addEventListener("change", function () {
+      for (var m = 1; m <= 12; m++) { var k = ano + "-" + pad2(m); if (chkAno.checked) sel[k] = true; else delete sel[k]; }
+      alterado = true; atualizar();
+    });
+    box.querySelectorAll("[data-mm-ano]").forEach(function (b) {
+      b.addEventListener("click", function () { ano += parseInt(b.getAttribute("data-mm-ano"), 10); desenhar(); });
+    });
+    box.querySelector("[data-mm-atual]").addEventListener("click", function () {
+      sel = {}; sel[hoje.getFullYear() + "-" + pad2(hoje.getMonth() + 1)] = true; ano = hoje.getFullYear();
+      alterado = true; atualizar();
+    });
+    box.querySelector("[data-mm-limpar]").addEventListener("click", function () { sel = {}; alterado = true; atualizar(); });
+    box.addEventListener("hidden.bs.dropdown", function () {
+      if (alterado) { alterado = false; var f = box.closest("form"); if (f) f.requestSubmit(); }
+    });
+    atualizar();
+  });
 })();
 </script>
 {% endblock %}

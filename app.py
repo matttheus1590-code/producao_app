@@ -6051,11 +6051,85 @@ def _semanas_calendario_pcp(ano, mes):
     return semanas
 
 
+_MESES_NOME_CURTO = ("Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez")
+
+
+def _meses_filtro(valor):
+    """Filtro de mês da Listagem Geral com VÁRIOS meses (pedido do Bruno, 14/12/2026:
+    "filtrar o ano todo, ou mais de um mês diferente").
+
+    Aceita, separados por vírgula: "AAAA-MM" (um mês) e "AAAA" (o ano inteiro).
+    Ex.: "2026-11,2026-12", "2026", "2026-12,2027-01". Devolve o conjunto de (ano, mês);
+    vazio se nada for reconhecido. Um valor simples "2026-12" continua valendo como antes."""
+    meses = set()
+    for parte in str(valor or "").split(","):
+        parte = parte.strip()
+        if not parte:
+            continue
+        try:
+            if re.fullmatch(r"\d{4}", parte):
+                ano = int(parte)
+                if 1900 <= ano <= 2200:
+                    meses.update((ano, m) for m in range(1, 13))
+            elif re.fullmatch(r"\d{4}-\d{1,2}", parte):
+                ano_s, mes_s = parte.split("-")
+                ano, mes = int(ano_s), int(mes_s)
+                if 1900 <= ano <= 2200 and 1 <= mes <= 12:
+                    meses.add((ano, mes))
+        except ValueError:
+            continue
+        if len(meses) > 600:
+            break
+    return meses
+
+
+def _texto_meses_filtro(valor):
+    """Texto amigável do filtro de meses (chips e rodapé dos relatórios): "12/2026" para um mês,
+    "ano 2026" quando o ano todo está marcado, "Nov e Dez/2026 · Jan/2027" nos demais casos."""
+    meses = _meses_filtro(valor)
+    if not meses:
+        return str(valor or "")
+    if len(meses) == 1:
+        ano, mes = next(iter(meses))
+        return f"{mes:02d}/{ano}"
+    por_ano = {}
+    for ano, mes in sorted(meses):
+        por_ano.setdefault(ano, []).append(mes)
+    partes = []
+    for ano, ms in por_ano.items():
+        if len(ms) == 12:
+            partes.append(f"ano {ano}")
+        else:
+            nomes = [_MESES_NOME_CURTO[m - 1] for m in ms]
+            txt = nomes[0] if len(nomes) == 1 else ", ".join(nomes[:-1]) + " e " + nomes[-1]
+            partes.append(f"{txt}/{ano}")
+    return " · ".join(partes)
+
+
+def _condicao_meses_sql(coluna, meses):
+    """Condição SQL "a data da coluna cai em algum dos meses" (ano inteiro vira uma condição só)."""
+    por_ano = {}
+    for ano, mes in meses:
+        por_ano.setdefault(ano, set()).add(mes)
+    condicoes = []
+    for ano, ms in sorted(por_ano.items()):
+        if len(ms) == 12:
+            condicoes.append(extract("year", coluna) == ano)
+        else:
+            condicoes.append(and_(extract("year", coluna) == ano, extract("month", coluna).in_(sorted(ms))))
+    return or_(*condicoes)
+
+
 def _parse_mes_ano_form(valor, default):
     """Lê um <input type=month> (formato "YYYY-MM") — devolve `default` se
-    vier vazio ou num formato que não reconhece."""
+    vier vazio ou num formato que não reconhece. Se vier uma lista de meses/ano
+    (filtro de vários meses), devolve o PRIMEIRO mês — assim as telas e os relatórios
+    que trabalham com um mês só continuam funcionando."""
     if not valor:
         return default
+    if "," in valor or re.fullmatch(r"\s*\d{4}\s*", valor):
+        meses = _meses_filtro(valor)
+        return min(meses) if meses else default
     try:
         ano_s, mes_s = valor.split("-")
         ano, mes = int(ano_s), int(mes_s)
@@ -13165,13 +13239,14 @@ def _filtrar_pedidos(args):
     if sem_planejamento_semanal:
         query = query.filter(Pedido.itens.any(ItemPedido.planejamento_semanal.is_(None)))
     if planejamento_mensal:
-        mes_ano = _parse_mes_ano_form(planejamento_mensal, None)
-        if mes_ano:
+        # Vários meses / ano todo (14/12/2026): "AAAA-MM,AAAA-MM" ou "AAAA" — ver _meses_filtro.
+        meses_sel = _meses_filtro(planejamento_mensal)
+        if meses_sel:
             semanas_do_mes = [
                 s for (s,) in db.session.query(ItemPedido.planejamento_semanal)
                 .filter(ItemPedido.planejamento_semanal.isnot(None))
                 .distinct()
-                if _mes_ano_da_semana_pcp(s) == mes_ano
+                if _mes_ano_da_semana_pcp(s) in meses_sel
             ]
             if semanas_do_mes:
                 query = query.filter(Pedido.itens.any(ItemPedido.planejamento_semanal.in_(semanas_do_mes)))
@@ -13180,23 +13255,15 @@ def _filtrar_pedidos(args):
                 # ainda — não deve mostrar nada (em vez de ignorar o filtro).
                 query = query.filter(false())
     if mes_inclusao:
-        mes_ano = _parse_mes_ano_form(mes_inclusao, None)
-        if mes_ano:
-            ano, mes = mes_ano
-            query = query.filter(
-                extract("year", Pedido.data_inclusao_pedido) == ano,
-                extract("month", Pedido.data_inclusao_pedido) == mes,
-            )
+        meses_sel = _meses_filtro(mes_inclusao)
+        if meses_sel:
+            query = query.filter(_condicao_meses_sql(Pedido.data_inclusao_pedido, meses_sel))
         else:
             query = query.filter(false())
     if mes_entrega_cliente:
-        mes_ano = _parse_mes_ano_form(mes_entrega_cliente, None)
-        if mes_ano:
-            ano, mes = mes_ano
-            query = query.filter(
-                extract("year", Pedido.data_cliente) == ano,
-                extract("month", Pedido.data_cliente) == mes,
-            )
+        meses_sel = _meses_filtro(mes_entrega_cliente)
+        if meses_sel:
+            query = query.filter(_condicao_meses_sql(Pedido.data_cliente, meses_sel))
         else:
             query = query.filter(false())
 
@@ -13236,10 +13303,7 @@ def _chips_filtros_listagem(filtros):
             return v
 
     def _mes(v):
-        try:
-            return datetime.strptime(v, "%Y-%m").strftime("%m/%Y")
-        except ValueError:
-            return v
+        return _texto_meses_filtro(v)
 
     definicoes = [
         # (chave, rótulo, formatador, avançado?)
@@ -13730,7 +13794,7 @@ def _linhas_listagem_geral(pedidos, args):
     planejamento_semanal = args.get("planejamento_semanal", "").strip()
     planejamento_mensal = args.get("planejamento_mensal", "").strip()
     sem_planejamento_semanal = args.get("sem_planejamento_semanal", "").strip()
-    mes_ano = _parse_mes_ano_form(planejamento_mensal, None) if planejamento_mensal else None
+    meses_pcp_sel = _meses_filtro(planejamento_mensal) if planejamento_mensal else set()
 
     linhas = []
     for pedido in pedidos:
@@ -13747,7 +13811,7 @@ def _linhas_listagem_geral(pedidos, args):
             # itens já planejados de um pedido que tem os dois casos).
             if sem_planejamento_semanal and item.planejamento_semanal is not None:
                 continue
-            if mes_ano and _mes_ano_da_semana_pcp(item.planejamento_semanal) != mes_ano:
+            if meses_pcp_sel and _mes_ano_da_semana_pcp(item.planejamento_semanal) not in meses_pcp_sel:
                 continue
             linhas.append(_LinhaListagemGeral(pedido, item))
     return linhas
@@ -18543,7 +18607,7 @@ def _texto_filtros_operacao(filtros, extra=None):
     if filtros.get("planejamento_semanal"):
         partes.append(f'Planejamento semanal PCP: {filtros["planejamento_semanal"]}')
     if filtros.get("planejamento_mensal"):
-        partes.append(f'Planejamento mensal PCP: {filtros["planejamento_mensal"]}')
+        partes.append(f'Planejamento mensal PCP: {_texto_meses_filtro(filtros["planejamento_mensal"])}')
     if filtros.get("nf_mes_atual") == "1":
         partes.append("NF emitida no mês atual")
     if filtros.get("nf_mes"):
