@@ -58,6 +58,10 @@
             <a data-relatorio-base="{{ url_for('gestao_operacao_listagem_geral_pdf', **filtros_url) }}" href="{{ url_for('gestao_operacao_listagem_geral_pdf', periodo=periodo_relatorio, **filtros_url) }}" class="btn btn-primary btn-sm flex-fill"><i class="bi bi-file-earmark-pdf"></i> PDF</a>
             <a data-relatorio-base="{{ url_for('gestao_operacao_listagem_geral_xlsx', **filtros_url) }}" href="{{ url_for('gestao_operacao_listagem_geral_xlsx', periodo=periodo_relatorio, **filtros_url) }}" class="btn btn-outline-success btn-sm flex-fill"><i class="bi bi-file-earmark-excel"></i> Excel</a>
           </div>
+          <button type="button" class="btn btn-success btn-sm w-100 mt-2" data-bs-toggle="modal" data-bs-target="#modalExcelMes">
+            <i class="bi bi-calendar3"></i> Excel mês a mês (detalhado)…
+          </button>
+          <div class="text-muted small mt-1">Escolha vários meses de inclusão, projeção PCP, NF emitida, expedição e entrega — com lead time de toda a operação.</div>
           <div class="text-muted small mt-2"><i class="bi bi-info-circle"></i> O período escolhe só o recorte de Planejamento PCP/Emissão de NF do relatório. Os filtros e a seleção feita na tela (etapa, situação) valem para o PDF e o Excel.</div>
         </div>
       </div>
@@ -295,6 +299,88 @@
   {% endif %}
 </div>
 
+{% macro mm_modal(nome, emoji, titulo, dica, atual) %}
+<div class="col-12 col-md-6">
+  <label class="form-label small fw-semibold mb-1">{{ emoji }} {{ titulo }}</label>
+  <div class="dropdown mm-multi" data-mm data-todos="Todos os meses">
+    <button type="button" class="form-select form-select-sm text-start mm-btn" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false"><span class="mm-txt">Todos os meses</span></button>
+    <div class="dropdown-menu mm-menu p-2">
+      <div class="mm-topo">
+        <button type="button" class="mm-nav" data-mm-ano="-1" aria-label="Ano anterior">‹</button>
+        <b class="mm-ano-txt"></b>
+        <button type="button" class="mm-nav" data-mm-ano="1" aria-label="Próximo ano">›</button>
+        <label class="mm-ano-todo"><input type="checkbox" class="form-check-input mm-chk-ano"> Ano todo</label>
+      </div>
+      <div class="mm-grid"></div>
+      <div class="mm-acoes"><button type="button" class="btn btn-link btn-sm p-0" data-mm-atual>Mês atual</button><button type="button" class="btn btn-link btn-sm p-0" data-mm-limpar>Limpar</button></div>
+      <div class="mm-dica">Marque quantos meses quiser, de anos diferentes.</div>
+    </div>
+    <input type="hidden" data-param="{{ nome }}" value="{{ atual or '' }}">
+  </div>
+  <div class="form-text">{{ dica }}</div>
+</div>
+{% endmacro %}
+
+{% if not modo_tv %}
+<div class="modal fade" id="modalExcelMes" tabindex="-1" aria-labelledby="modalExcelMesTitulo" aria-hidden="true">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title" id="modalExcelMesTitulo"><i class="bi bi-file-earmark-excel text-success"></i> Excel mês a mês</h5>
+        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Fechar"></button>
+      </div>
+      <div class="modal-body">
+        <p class="small text-muted mb-3">Escolha os meses de cada etapa da operação. O Excel traz resumo, mês a mês (pedidos e valores), lead time de toda a operação (PCP/produção, faturamento, expedição, frete), frete por transportadora e a lista de pedidos. Deixe em branco o que não quiser filtrar.</p>
+        <div class="row g-3" id="mesExcelCampos">
+          {{ mm_modal('inclusao_meses', '📥', 'Inclusão do pedido', 'Pedidos incluídos nestes meses.', filtros.inclusao_meses) }}
+          {{ mm_modal('planejamento_mensal', '🗓️', 'Projeção PCP', 'Mês do término semanal planejado pelo PCP.', filtros.planejamento_mensal) }}
+          {{ mm_modal('nf_meses', '🧾', 'NFs emitidas', 'Pedidos com NF emitida nestes meses.', filtros.nf_meses) }}
+          {{ mm_modal('expedicao_meses', '🚚', 'Expedição (saída)', 'Pedidos que saíram da fábrica nestes meses.', filtros.expedicao_meses) }}
+          {{ mm_modal('entrega_meses', '✅', 'Entrega ao cliente', 'Pedidos entregues nestes meses.', filtros.entrega_meses) }}
+          <div class="col-12 col-md-6">
+            <label class="form-label small fw-semibold mb-1">🔗 Combinar os meses escolhidos</label>
+            <div class="form-check"><input class="form-check-input" type="radio" name="mesesModo" id="mesesModoE" value="" {% if filtros.meses_modo != 'ou' %}checked{% endif %}><label class="form-check-label small" for="mesesModoE"><b>Todos ao mesmo tempo</b> — ex.: incluído em Nov <i>e</i> NF em Dez</label></div>
+            <div class="form-check"><input class="form-check-input" type="radio" name="mesesModo" id="mesesModoOu" value="ou" {% if filtros.meses_modo == 'ou' %}checked{% endif %}><label class="form-check-label small" for="mesesModoOu"><b>Qualquer um</b> — tudo que teve algum evento nesses meses</label></div>
+          </div>
+        </div>
+        <div class="form-check mt-3">
+          <input class="form-check-input" type="checkbox" id="mesesManterFiltros" checked>
+          <label class="form-check-label small" for="mesesManterFiltros">Manter também os filtros que estão ativos na tela (busca, vendedor, status, etapa…)</label>
+        </div>
+      </div>
+      <div class="modal-footer justify-content-between">
+        <button type="button" class="btn btn-outline-secondary btn-sm" id="mesesVerNaTela"><i class="bi bi-eye"></i> Ver na tela</button>
+        <div class="d-flex gap-2">
+          <button type="button" class="btn btn-light btn-sm" data-bs-dismiss="modal">Cancelar</button>
+          <a class="btn btn-success btn-sm" id="mesesGerar" href="#"
+             data-base-com="{{ url_for('gestao_operacao_listagem_geral_xlsx', **filtros_url) }}"
+             data-base-sem="{{ url_for('gestao_operacao_listagem_geral_xlsx') }}"
+             data-tela-com="{{ url_for('gestao_operacao_listagem_geral', **filtros_url) }}"
+             data-tela-sem="{{ url_for('gestao_operacao_listagem_geral') }}"><i class="bi bi-download"></i> Gerar Excel</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<style>
+.mm-multi { position: relative; }
+.mm-btn.mm-ativo { border-color: #0d6efd; background-color: #eef4ff; font-weight: 600; }
+.mm-menu { width: 18.5rem; max-width: 92vw; }
+.mm-topo { display: flex; align-items: center; gap: .4rem; margin-bottom: .45rem; }
+.mm-ano-txt { min-width: 3rem; text-align: center; font-size: 1rem; }
+.mm-nav { border: 1px solid #cfd8e6; background: #fff; border-radius: .4rem; width: 1.9rem; height: 1.9rem; line-height: 1; font-size: 1.1rem; cursor: pointer; }
+.mm-nav:hover { background: #eef4ff; }
+.mm-ano-todo { margin-left: auto; display: flex; align-items: center; gap: .35rem; font-size: .82rem; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.mm-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: .3rem; }
+.mm-mes { border: 1px solid #d5dce8; background: #fff; border-radius: .45rem; padding: .35rem 0; font-size: .85rem; cursor: pointer; color: #1b2a4a; }
+.mm-mes:hover { background: #eef4ff; }
+.mm-mes.ativo { background: #0d6efd; border-color: #0d6efd; color: #fff; font-weight: 700; }
+.mm-mes.mm-atual:not(.ativo) { box-shadow: inset 0 0 0 2px #fbbf24; }
+.mm-acoes { display: flex; justify-content: space-between; margin-top: .5rem; font-size: .82rem; }
+.mm-dica { margin-top: .35rem; font-size: .72rem; color: #94a3b8; }
+</style>
+{% endif %}
+
 {% endblock %}
 {% block scripts %}
 <script>
@@ -312,6 +398,115 @@
     sel.addEventListener("change", atualizar);
     atualizar();
   }
+})();
+
+
+(function () {
+  // Excel mês a mês: seletores de vários meses (mesmo formato "AAAA-MM,AAAA-MM" / "AAAA" da Listagem Geral)
+  // e montagem do link do relatório. Aqui os seletores NÃO enviam formulário: só preenchem o link.
+  var NOMES = ["Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez"];
+  var hoje = new Date(), AGORA = hoje.getFullYear() * 100 + (hoje.getMonth() + 1);
+  var pad2 = function (n) { return (n < 10 ? "0" : "") + n; };
+  var modal = document.getElementById("modalExcelMes");
+  if (!modal) return;
+  modal.querySelectorAll("[data-mm]").forEach(function (box) {
+    var hid = box.querySelector("input[type=hidden]"), txt = box.querySelector(".mm-txt"), btn = box.querySelector(".mm-btn");
+    var grid = box.querySelector(".mm-grid"), anoTxt = box.querySelector(".mm-ano-txt"), chkAno = box.querySelector(".mm-chk-ano");
+    var sel = {}, ano = hoje.getFullYear();
+    (hid.value || "").split(",").forEach(function (tok) {
+      tok = tok.trim();
+      var m;
+      if ((m = /^(\d{4})$/.exec(tok))) { for (var i = 1; i <= 12; i++) sel[m[1] + "-" + pad2(i)] = true; }
+      else if ((m = /^(\d{4})-(\d{1,2})$/.exec(tok)) && +m[2] >= 1 && +m[2] <= 12) { sel[m[1] + "-" + pad2(+m[2])] = true; }
+    });
+    var primeiro = Object.keys(sel).sort()[0];
+    if (primeiro) ano = parseInt(primeiro.slice(0, 4), 10);
+    function porAno() {
+      var r = {};
+      Object.keys(sel).sort().forEach(function (k) { var a = k.slice(0, 4); (r[a] = r[a] || []).push(parseInt(k.slice(5), 10)); });
+      return r;
+    }
+    function serializar() {
+      var r = porAno(), out = [];
+      Object.keys(r).forEach(function (a) {
+        if (r[a].length === 12) out.push(a); else r[a].forEach(function (m) { out.push(a + "-" + pad2(m)); });
+      });
+      return out.join(",");
+    }
+    function resumo() {
+      var r = porAno(), total = Object.keys(sel).length;
+      if (!total) return box.dataset.todos;
+      if (total === 1) { var k = Object.keys(sel)[0]; return k.slice(5) + "/" + k.slice(0, 4); }
+      var partes = Object.keys(r).map(function (a) {
+        if (r[a].length === 12) return "Ano " + a;
+        var n = r[a].map(function (m) { return NOMES[m - 1]; });
+        return (n.length === 1 ? n[0] : n.slice(0, -1).join(", ") + " e " + n[n.length - 1]) + "/" + a;
+      });
+      var t = partes.join(" · ");
+      return t.length > 26 ? total + " meses selecionados" : t;
+    }
+    function desenhar() {
+      anoTxt.textContent = ano;
+      var todos = true;
+      grid.innerHTML = "";
+      for (var m = 1; m <= 12; m++) {
+        var k = ano + "-" + pad2(m), b = document.createElement("button");
+        b.type = "button"; b.className = "mm-mes" + (sel[k] ? " ativo" : "") + (ano * 100 + m === AGORA ? " mm-atual" : "");
+        b.textContent = NOMES[m - 1]; b.dataset.k = k;
+        grid.appendChild(b);
+        if (!sel[k]) todos = false;
+      }
+      chkAno.checked = todos;
+    }
+    function atualizar() {
+      hid.value = serializar();
+      txt.textContent = resumo();
+      btn.title = resumo();
+      btn.classList.toggle("mm-ativo", Object.keys(sel).length > 0);
+      desenhar();
+    }
+    grid.addEventListener("click", function (ev) {
+      var b = ev.target.closest(".mm-mes"); if (!b) return;
+      if (sel[b.dataset.k]) delete sel[b.dataset.k]; else sel[b.dataset.k] = true;
+      atualizar();
+    });
+    chkAno.addEventListener("change", function () {
+      for (var m = 1; m <= 12; m++) { var k = ano + "-" + pad2(m); if (chkAno.checked) sel[k] = true; else delete sel[k]; }
+      atualizar();
+    });
+    box.querySelectorAll("[data-mm-ano]").forEach(function (b) {
+      b.addEventListener("click", function () { ano += parseInt(b.getAttribute("data-mm-ano"), 10); desenhar(); });
+    });
+    box.querySelector("[data-mm-atual]").addEventListener("click", function () {
+      sel = {}; sel[hoje.getFullYear() + "-" + pad2(hoje.getMonth() + 1)] = true; ano = hoje.getFullYear(); atualizar();
+    });
+    box.querySelector("[data-mm-limpar]").addEventListener("click", function () { sel = {}; atualizar(); });
+    atualizar();
+  });
+
+  var gerar = document.getElementById("mesesGerar"), verTela = document.getElementById("mesesVerNaTela");
+  var manter = document.getElementById("mesesManterFiltros");
+  function montar(baseCom, baseSem) {
+    var base = manter.checked ? baseCom : baseSem;
+    var u = new URL(base, window.location.origin);
+    var chaves = ["inclusao_meses", "planejamento_mensal", "nf_meses", "expedicao_meses", "entrega_meses"];
+    chaves.forEach(function (c) { u.searchParams.delete(c); });
+    u.searchParams.delete("meses_modo");
+    var n = 0;
+    modal.querySelectorAll("input[data-param]").forEach(function (h) {
+      if (h.value) { u.searchParams.set(h.getAttribute("data-param"), h.value); n++; }
+    });
+    var ou = modal.querySelector("#mesesModoOu");
+    if (ou && ou.checked && n > 1) u.searchParams.set("meses_modo", "ou");
+    return u.pathname + u.search;
+  }
+  function atualizarLink() { gerar.setAttribute("href", montar(gerar.dataset.baseCom, gerar.dataset.baseSem)); }
+  modal.addEventListener("click", function () { setTimeout(atualizarLink, 0); });
+  modal.addEventListener("change", atualizarLink);
+  modal.addEventListener("shown.bs.modal", atualizarLink);
+  gerar.addEventListener("click", function () { atualizarLink(); setTimeout(function () { var m = window.bootstrap && bootstrap.Modal.getInstance(modal); if (m) m.hide(); }, 400); });
+  verTela.addEventListener("click", function () { window.location.href = montar(gerar.dataset.telaCom, gerar.dataset.telaSem); });
+  atualizarLink();
 })();
 
 {% if modo_tv %}

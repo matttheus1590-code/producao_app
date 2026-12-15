@@ -14106,6 +14106,13 @@ def _filtrar_pedidos_operacao(args):
     expedicao_fim = args.get("expedicao_fim", "").strip()
     entrega_inicio = args.get("entrega_inicio", "").strip()
     entrega_fim = args.get("entrega_fim", "").strip()
+    # Relatório Excel mês a mês (pedido do Bruno, 15/12/2026): vários meses / ano todo por tipo de
+    # evento — mesma sintaxe do filtro de meses da Listagem Geral ("AAAA-MM,AAAA-MM" ou "AAAA").
+    inclusao_meses = args.get("inclusao_meses", "").strip()
+    nf_meses = args.get("nf_meses", "").strip()
+    expedicao_meses = args.get("expedicao_meses", "").strip()
+    entrega_meses = args.get("entrega_meses", "").strip()
+    meses_modo = "ou" if args.get("meses_modo", "").strip().lower() == "ou" else ""
     # Transportadora (Fase 2 do redesenho do grupo Operação, 06/11/2026): id de
     # Transportadora — usado pelos cards de agrupamento clicáveis da tela
     # Expedição/Logística. Valor inválido (não numérico) é ignorado.
@@ -14168,25 +14175,43 @@ def _filtrar_pedidos_operacao(args):
             query = query.filter(_pedido_venda_normalizado_sql(PedidoOperacao.pedido_venda).in_(pedidos_venda_match))
         else:
             query = query.filter(false())
+    # Filtros por mês (um ou VÁRIOS meses, ano todo): cada tipo de evento vira uma condição. Por padrão
+    # as condições se somam (E); com meses_modo=ou o pedido entra se tiver QUALQUER dos eventos nos meses.
+    condicoes_meses = []
     if planejamento_mensal:
-        mes_ano = _parse_mes_ano_form(planejamento_mensal, None)
-        if mes_ano:
+        meses_pcp = _meses_filtro(planejamento_mensal)
+        if meses_pcp:
             semanas_do_mes = [
                 s for (s,) in db.session.query(ItemPedido.planejamento_semanal)
                 .filter(ItemPedido.planejamento_semanal.isnot(None))
                 .distinct()
-                if _mes_ano_da_semana_pcp(s) == mes_ano
+                if _mes_ano_da_semana_pcp(s) in meses_pcp
             ]
             pedidos_venda_match = _pedidos_venda_com_planejamento_semanal(semanas_do_mes)
             if pedidos_venda_match:
-                query = query.filter(_pedido_venda_normalizado_sql(PedidoOperacao.pedido_venda).in_(pedidos_venda_match))
+                condicoes_meses.append(_pedido_venda_normalizado_sql(PedidoOperacao.pedido_venda).in_(pedidos_venda_match))
             else:
                 # Mês escolhido não tem nenhum planejamento semanal preenchido
                 # ainda (ou nenhum pedido de Produção bate) — não deve
                 # mostrar nada, mesmo comportamento de _filtrar_pedidos.
-                query = query.filter(false())
+                condicoes_meses.append(false())
         else:
-            query = query.filter(false())
+            condicoes_meses.append(false())
+    for valor_meses, coluna in (
+        (inclusao_meses, PedidoOperacao.data_inclusao_pedido),
+        (nf_meses, PedidoOperacao.go_data_emissao_nf),
+        (expedicao_meses, PedidoOperacao.go_data_pedido_expedido),
+        (entrega_meses, PedidoOperacao.go_data_entregue_cliente),
+    ):
+        if valor_meses:
+            meses_sel = _meses_filtro(valor_meses)
+            condicoes_meses.append(_condicao_meses_sql(coluna, meses_sel) if meses_sel else false())
+    if condicoes_meses:
+        if meses_modo == "ou" and len(condicoes_meses) > 1:
+            query = query.filter(or_(*condicoes_meses))
+        else:
+            for cond in condicoes_meses:
+                query = query.filter(cond)
 
     if segmento in ("planejamento", "faturados"):
         tipo_p, ano_p, valor_p, _ = _parse_periodo(periodo_str)
@@ -14258,6 +14283,8 @@ def _filtrar_pedidos_operacao(args):
         nf_data_inicio=nf_data_inicio, nf_data_fim=nf_data_fim,
         expedicao_inicio=expedicao_inicio, expedicao_fim=expedicao_fim,
         entrega_inicio=entrega_inicio, entrega_fim=entrega_fim,
+        inclusao_meses=inclusao_meses, nf_meses=nf_meses,
+        expedicao_meses=expedicao_meses, entrega_meses=entrega_meses, meses_modo=meses_modo,
         transportadora=transportadora,
     )
     return query, filtros
@@ -18608,6 +18635,12 @@ def _texto_filtros_operacao(filtros, extra=None):
         partes.append(f'Planejamento semanal PCP: {filtros["planejamento_semanal"]}')
     if filtros.get("planejamento_mensal"):
         partes.append(f'Planejamento mensal PCP: {_texto_meses_filtro(filtros["planejamento_mensal"])}')
+    for chave, rotulo in (("inclusao_meses", "Mês de inclusão"), ("nf_meses", "Mês da NF emitida"),
+                          ("expedicao_meses", "Mês de expedição"), ("entrega_meses", "Mês de entrega")):
+        if filtros.get(chave):
+            partes.append(f'{rotulo}: {_texto_meses_filtro(filtros[chave])}')
+    if filtros.get("meses_modo") == "ou":
+        partes.append("(meses combinados: basta ter QUALQUER um dos eventos nos meses escolhidos)")
     if filtros.get("nf_mes_atual") == "1":
         partes.append("NF emitida no mês atual")
     if filtros.get("nf_mes"):
@@ -18709,52 +18742,74 @@ def _linha_export_operacao_360(p, m, rdim):
     ]
 
 
-def _gerar_excel_operacao_360(pedidos, metricas, rdim, painel, filtros):
-    wb = Workbook()
-    ws_resumo = wb.active
-    ws_resumo.title = "Resumo"
-    d = painel["dinamico"]
-    linhas_resumo = [
-        ("Gestão Operação — Operação 360", ""),
-        ("Gerado em", _agora_brt().strftime("%d/%m/%Y %H:%M")),
-        ("Filtros aplicados", _texto_filtros_operacao(filtros)),
-        ("", ""),
-        ("Total de pedidos no recorte", d["total_pedidos"]),
-        ("Valor total dos pedidos", _formatar_moeda_br(d["valor_total"])),
-        ("Faturamento (NF emitida)", _formatar_moeda_br(d["faturamento_total"])),
-        ("LT comercial médio (dias)", d["lead_comercial_medio"] if d["lead_comercial_medio"] is not None else ""),
-        ("LT produção médio (dias)", d["lead_producao_medio"] if d["lead_producao_medio"] is not None else ""),
-        ("LT operação médio (dias)", d["lead_operacao_medio"] if d["lead_operacao_medio"] is not None else ""),
-        (painel["nf_mes"]["titulo"], painel["nf_mes"]["total"]),
-    ]
-    for linha in linhas_resumo:
-        ws_resumo.append(linha)
-    ws_resumo["A1"].font = Font(bold=True, size=14)
-    for i in (2, 3, 5, 6, 7, 8, 9, 10, 11):
-        ws_resumo.cell(row=i, column=1).font = Font(bold=True)
-    ws_resumo.column_dimensions["A"].width = 34
-    ws_resumo.column_dimensions["B"].width = 42
+def _data_excel(valor):
+    """Data pura (date) para a célula do Excel — nunca texto, para o Excel filtrar/ordenar por data."""
+    if isinstance(valor, datetime):
+        return valor.date()
+    return valor if isinstance(valor, date) else None
 
-    ws_pedidos = wb.create_sheet("Pedidos")
-    ws_pedidos.append(_COLUNAS_EXPORT_OPERACAO_360)
-    for celula in ws_pedidos[1]:
-        celula.font = Font(bold=True)
+
+def _linhas_excel_operacao_360(pedidos, metricas, rdim, ve_custos):
+    """Uma linha (dict) por pedido para o Excel gerencial — datas como date, valores como número.
+    Os lead times por etapa são calculados dentro de excel_operacao_360.enriquecer_linhas."""
+    linhas = []
     for p in pedidos:
         m = metricas.get(p.id, {})
-        ws_pedidos.append(_linha_export_operacao_360(p, m, rdim))
-    for coluna in ws_pedidos.columns:
-        valores = [len(str(c.value)) for c in coluna if c.value is not None]
-        largura = max(valores) if valores else 10
-        ws_pedidos.column_dimensions[coluna[0].column_letter].width = min(largura + 2, 40)
-    ws_pedidos.freeze_panes = "A2"
+        chave = _normalizar_pedido_venda(p.pedido_venda)
+        termino = m.get("termino_semanal") or ""
+        transp = p.go_transportadora
+        r = rdim.get(chave, {}) if rdim else {}
+        linhas.append({
+            "pedido": chave or None,
+            "cliente": p.cliente,
+            "vendedor": p.vendedor,
+            "uf": p.estado,
+            "regiao": REGIAO_POR_UF.get((p.estado or "").upper()),
+            "status": f'{m.get("status_pedido_emoji", "")} {m.get("status_pedido_label", "")}'.strip(),
+            "frete": (p.frete or "").upper() or None,
+            "transportadora": getattr(transp, "nome", None) if transp else None,
+            "d_inclusao": _data_excel(p.data_inclusao_pedido),
+            "d_solicitada": _data_excel(m.get("solicitada")),
+            "d_prev_pcp": _data_excel(m.get("expectativa_pcp")),
+            "d_lib_pcp": _data_excel(m.get("conclusao_producao")),
+            "semana_pcp": termino or None,
+            "mes_pcp": _mes_ano_da_semana_pcp(termino),
+            "nf_numero": p.go_numero_nf or None,
+            "d_nf": _data_excel(p.go_data_emissao_nf),
+            "valor_nf": p.go_valor_nf_emitida,
+            "d_expedido": _data_excel(p.go_data_pedido_expedido),
+            "d_prev_entrega": _data_excel(p.go_data_prevista_entrega),
+            "d_entrega_transp": _data_excel(p.go_data_real_entrega),
+            "d_entregue": _data_excel(p.go_data_entregue_cliente),
+            "valor_pedido": p.go_valor_pedido_operacao,
+            "custo": p.go_custo_producao_real if ve_custos else None,
+            "qualidade": (r.get("reprovadas", 0) + r.get("com_desvio", 0)) if r else 0,
+            "otd": {"SIM": "Sim", "NAO": "Não"}.get(m.get("otd_status"), "Pendente"),
+            "otd_dias": m.get("otd_dias"),
+        })
+    return linhas
 
-    buffer = io.BytesIO()
-    wb.save(buffer)
-    buffer.seek(0)
-    resposta = Response(
-        buffer.getvalue(), mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-    nome_arquivo = f"operacao_360_{date.today().isoformat()}.xlsx"
+
+def _gerar_excel_operacao_360(pedidos, metricas, rdim, painel, filtros):
+    """Excel gerencial da Operação 360 (redesenhado a pedido do Bruno em 15/12/2026) — abas Resumo,
+    Mês a mês (inclusão / projeção PCP / NF / expedição / entrega), Lead time mensal (toda a operação),
+    Frete e transportadoras, Pedidos e Leia-me. O visual e o cálculo ficam em excel_operacao_360.py."""
+    import excel_operacao_360 as xl360
+
+    ve_custos = ve_pd_qualidade_custos(current_user)
+    linhas = _linhas_excel_operacao_360(pedidos, metricas, rdim, ve_custos)
+    ordem_status = {
+        f"{_ETAPA_EMOJI[i]} {etapa['label']}": i for i, etapa in enumerate(_ETAPAS_ACOMPANHAMENTO_PEDIDO)
+    }
+    conteudo = xl360.gerar_excel(linhas, {
+        "gerado_em": _agora_brt().strftime("%d/%m/%Y %H:%M"),
+        "usuario": getattr(current_user, "nome", None),
+        "filtros_texto": _texto_filtros_operacao(filtros),
+        "ordem_status": ordem_status,
+        "ve_custos": ve_custos,
+    })
+    resposta = Response(conteudo, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    nome_arquivo = f"operacao_360_{_agora_brt().strftime('%Y-%m-%d_%H%M')}.xlsx"
     resposta.headers["Content-Disposition"] = f"attachment; filename={nome_arquivo}"
     return resposta
 
