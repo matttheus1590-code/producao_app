@@ -20,11 +20,22 @@
   .cart-mes.ativo { background: #0d6efd; border-color: #0d6efd; color: #fff; }
   .cart-mes small { opacity: .75; }
   .cart-tabela-wrap { max-height: 52vh; overflow: auto; }
+  .cart-tabela { font-size: .84rem; }
+  .cart-tabela td, .cart-tabela th { padding-left: .4rem; padding-right: .4rem; }
+  .cart-tabela .cell-pv { min-width: 150px; white-space: nowrap; }
+  .cart-tabela .cell-pv .cart-sub { max-width: 210px; overflow: hidden; text-overflow: ellipsis; }
+  .cart-filtros input[type=date] { width: 132px; }
   .cart-tabela thead th { position: sticky; top: 0; z-index: 2; background: #f8f9fa; font-size: .78rem; text-transform: uppercase; color: #6c757d; white-space: nowrap; }
   .cart-tabela tbody tr { cursor: pointer; }
   .cart-tabela tbody tr.sel > * { background: #e7f1ff !important; }
   .cart-etapa { display: inline-flex; align-items: center; gap: .35rem; border-radius: 999px; padding: .1rem .55rem; font-size: .78rem; font-weight: 600; white-space: nowrap; }
-  .cart-sit { font-size: .78rem; white-space: nowrap; }
+  .cart-sit { font-size: .76rem; display: inline-block; max-width: 150px; line-height: 1.15; }
+  .cart-tabela th.ord { cursor: pointer; user-select: none; }
+  .cart-tabela th.ord:hover { color: #0d6efd; }
+  .cart-sub { font-size: .72rem; color: #6c757d; font-weight: 400; line-height: 1.2; }
+  .cart-filtros .form-select, .cart-filtros .form-control { font-size: .82rem; }
+  .cart-filtros label { font-size: .68rem; text-transform: uppercase; letter-spacing: .02em; color: #6c757d; margin-bottom: 1px; display: block; }
+  mark.cart-hl { background: #fff3a3; padding: 0 1px; border-radius: 2px; }
 </style>
 
 {% if not executivo %}
@@ -55,9 +66,9 @@
 
 <div class="card shadow-sm mb-3"><div class="card-body py-2">
   <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-    <div class="input-group input-group-sm" style="max-width: 320px;">
+    <div class="input-group input-group-sm" style="max-width: 520px; flex: 1 1 320px;">
       <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
-      <input type="text" class="form-control" id="cartBusca" placeholder="Pedido, cliente ou produto…" autocomplete="off">
+      <input type="text" class="form-control" id="cartBusca" placeholder="Pedido, cliente, proposta, pedido de compra do cliente, contrato, NF, produto…" autocomplete="off">
     </div>
     <div class="d-flex align-items-center gap-1 ms-auto">
       <label class="small text-muted mb-0" for="cartBase">Mês por</label>
@@ -68,18 +79,32 @@
       </select>
     </div>
   </div>
+  <div class="cart-filtros d-flex flex-wrap align-items-end gap-2 mb-2">
+    <div><label for="fUf">Estado</label><select class="form-select form-select-sm" id="fUf" data-f="uf"></select></div>
+    <div><label for="fCliente">Cliente</label><select class="form-select form-select-sm" id="fCliente" data-f="cliente" style="max-width:220px"></select></div>
+    <div><label for="fFrete">Frete</label><select class="form-select form-select-sm" id="fFrete" data-f="frete"></select></div>
+    <div><label for="fTipo">Tipo de pedido</label><select class="form-select form-select-sm" id="fTipo" data-f="tipo"></select></div>
+    <div><label for="fSit">Situação do prazo</label><select class="form-select form-select-sm" id="fSit" data-f="sit"></select></div>
+    <div><label for="fInclDe">Inclusão de</label><input type="date" class="form-control form-control-sm" id="fInclDe" data-d="inclDe"></div>
+    <div><label for="fInclAte">até</label><input type="date" class="form-control form-control-sm" id="fInclAte" data-d="inclAte"></div>
+    <div><label for="fPrazoDe">Prazo de</label><input type="date" class="form-control form-control-sm" id="fPrazoDe" data-d="prazoDe"></div>
+    <div><label for="fPrazoAte">até</label><input type="date" class="form-control form-control-sm" id="fPrazoAte" data-d="prazoAte"></div>
+  </div>
   <div id="cartMeses" class="d-flex flex-wrap gap-1"></div>
 </div></div>
 
 <div class="d-flex justify-content-between align-items-center mb-1">
   <div class="small text-muted" id="cartResumo"></div>
-  <button type="button" class="btn btn-sm btn-outline-secondary" id="cartLimpar"><i class="bi bi-x-circle"></i> Limpar filtros</button>
+  <div class="d-flex gap-1">
+    <button type="button" class="btn btn-sm btn-outline-success" id="cartCsv"><i class="bi bi-filetype-csv"></i> Exportar lista</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" id="cartLimpar"><i class="bi bi-x-circle"></i> Limpar filtros</button>
+  </div>
 </div>
 <div class="card shadow-sm mb-3"><div class="cart-tabela-wrap">
   <table class="table table-hover table-sm align-middle mb-0 cart-tabela">
     <thead><tr>
-      <th>Pedido</th><th>Cliente</th><th>Produto</th><th class="text-end">Valor</th>
-      <th>Prazo cliente</th><th>Etapa</th><th>Previsão PCP</th><th>Situação</th>
+      <th class="ord" data-ord="pv">Pedido</th><th class="ord" data-ord="cliente">Cliente</th><th>Produto</th><th class="ord text-end" data-ord="valor">Valor</th>
+      <th class="ord" data-ord="inclusao">Inclusão</th><th class="ord" data-ord="prazo">Prazo cliente</th><th class="ord" data-ord="etapa">Etapa</th><th class="ord" data-ord="previsao">Previsão PCP</th><th class="ord" data-ord="sit">Situação</th>
     </tr></thead>
     <tbody id="cartCorpo"></tbody>
   </table>
@@ -97,23 +122,32 @@
 {% if linhas %}
 <script>
 (function () {
-  const HOJE = {{ hoje | tojson }};
   const DADOS = JSON.parse(document.getElementById("cartDados").textContent);
   const ETAPAS = { 1: ["Pendente produção", "#0d6efd"], 2: ["Em produção", "#12b886"], 3: ["Inspeção / Expedição", "#f59f00"], 4: ["Em transporte", "#7048e8"], 5: ["Entregue", "#198754"] };
   const SIT = { ok: "text-success", sem: "text-muted", atencao: "text-warning", risco: "text-warning", atrasado: "text-danger" };
   const SIT_ICON = { ok: "bi-check-circle", sem: "bi-dash-circle", atencao: "bi-exclamation-circle", risco: "bi-exclamation-triangle", atrasado: "bi-x-octagon" };
+  const SIT_ROT = { ok: "No prazo", atencao: "Vencendo em breve", risco: "Previsão após o prazo", atrasado: "Atrasado / vencido", sem: "Sem prazo" };
+  const SIT_ORD = { atrasado: 0, risco: 1, atencao: 2, ok: 3, sem: 4 };
   const MESES = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
-  // Filtro de status (um só): aberto (padrão), todos, e1..e5, atencao
-  const estado = { status: "aberto", mes: "todos", base: "prazo", busca: "", pedido: null };
+  const estado = { status: "aberto", mes: "todos", base: "prazo", busca: "", pedido: null,
+    f: { uf: "", cliente: "", frete: "", tipo: "", sit: "" }, d: { inclDe: "", inclAte: "", prazoDe: "", prazoAte: "" }, ord: { col: "prazo", dir: 1 } };
 
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const brl = (v) => "R$ " + (v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
   const dBR = (iso) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(0, 4) : "—");
+  const dAA = (iso) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(2, 4) : "—");
   const dCurta = (iso) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "—");
   const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const mesDe = (r) => { const d = r[estado.base]; return d ? d.slice(0, 7) : "sem"; };
   const mesRotulo = (k) => (k === "sem" ? "Sem data" : MESES[parseInt(k.slice(5, 7), 10) - 1] + "/" + k.slice(2, 4));
+  const soma = (lista) => lista.reduce((a, r) => a + (r.valor || 0), 0);
+
+  // Texto pesquisável: tudo do pedido (também sem zeros à esquerda, pra achar "4500123" em "004500123")
+  DADOS.forEach((r) => {
+    const base = [r.pv, r.cliente, r.produtos || r.produto, r.pc, r.proposta, r.contrato, r.nf, r.cnpj, r.cidade, r.uf, r.tipo, r.frete].join(" ");
+    r._t = norm(base + " " + base.replace(/\b0+(\d)/g, "$1"));
+  });
 
   const passaStatus = (r, s) => {
     if (s === "todos") return true;
@@ -121,16 +155,28 @@
     if (s === "atencao") return r.etapa < 5 && (r.sit === "atrasado" || r.sit === "risco" || r.sit === "atencao");
     return r.etapa === parseInt(s.slice(1), 10);
   };
-  const passaBusca = (r) => {
-    if (!estado.busca) return true;
-    const t = norm(r.pv + " " + r.cliente + " " + r.produto);
-    return estado.busca.split(/\s+/).every((p) => t.indexOf(p) >= 0);
+  const passaBusca = (r) => !estado.busca || estado.busca.split(/\s+/).every((p) => r._t.indexOf(p) >= 0);
+  const passaMes = (r) => estado.mes === "todos" || mesDe(r) === estado.mes;
+  const passaF = (r, k) => !estado.f[k] || (k === "sit" ? r.sit === estado.f[k] : (r[k] || "") === estado.f[k]);
+  const passaData = (r) => {
+    const d = estado.d;
+    if (d.inclDe && (!r.inclusao || r.inclusao < d.inclDe)) return false;
+    if (d.inclAte && (!r.inclusao || r.inclusao > d.inclAte)) return false;
+    if (d.prazoDe && (!r.prazo || r.prazo < d.prazoDe)) return false;
+    if (d.prazoAte && (!r.prazo || r.prazo > d.prazoAte)) return false;
+    return true;
   };
-  const soma = (lista) => lista.reduce((a, r) => a + (r.valor || 0), 0);
+  // filtra por tudo, menos o(s) item(ns) em `ignora` (pra contagens "facetadas" dos chips/selects/meses)
+  function filtra(ignora) {
+    ignora = ignora || [];
+    return DADOS.filter((r) =>
+      (ignora.indexOf("status") >= 0 || passaStatus(r, estado.status)) && passaBusca(r) &&
+      (ignora.indexOf("mes") >= 0 || passaMes(r)) && passaData(r) &&
+      ["uf", "cliente", "frete", "tipo", "sit"].every((k) => ignora.indexOf(k) >= 0 || passaF(r, k)));
+  }
 
   function renderChips() {
-    // contagem de cada chip respeita busca e mês (não o próprio status)
-    const base = DADOS.filter((r) => passaBusca(r) && (estado.mes === "todos" || mesDe(r) === estado.mes));
+    const base = filtra(["status"]);
     const defs = [
       ["aberto", "Em aberto", "#0d6efd"], ["todos", "Todos", "#6c757d"],
       ["e1", "Pend. produção", ETAPAS[1][1]], ["e2", "Em produção", ETAPAS[2][1]], ["e3", "Inspeção / Exped.", ETAPAS[3][1]],
@@ -143,8 +189,25 @@
     }).join("");
   }
 
+  function renderSelects() {
+    const cfg = { uf: "fUf", cliente: "fCliente", frete: "fFrete", tipo: "fTipo", sit: "fSit" };
+    Object.keys(cfg).forEach((k) => {
+      const base = filtra([k]);
+      const cont = {};
+      base.forEach((r) => { const v = k === "sit" ? r.sit : (r[k] || ""); if (v) cont[v] = (cont[v] || 0) + 1; });
+      let chaves = Object.keys(cont);
+      if (estado.f[k] && chaves.indexOf(estado.f[k]) < 0) { chaves.push(estado.f[k]); cont[estado.f[k]] = 0; }
+      chaves.sort(k === "sit" ? (a, b) => SIT_ORD[a] - SIT_ORD[b] : (a, b) => a.localeCompare(b, "pt-BR"));
+      const todos = k === "uf" ? "Todos" : "Todos";
+      $(cfg[k]).innerHTML = '<option value="">' + todos + " (" + base.length + ")</option>" +
+        chaves.map((v) => '<option value="' + esc(v) + '"' + (estado.f[k] === v ? " selected" : "") + ">" + esc(k === "sit" ? SIT_ROT[v] : v) + " (" + cont[v] + ")</option>").join("");
+      // esconde filtro que não tem nada a oferecer (ex.: ninguém tem "tipo de pedido" preenchido)
+      $(cfg[k]).parentElement.style.display = (chaves.length === 0 && !estado.f[k]) ? "none" : "";
+    });
+  }
+
   function renderMeses() {
-    const base = DADOS.filter((r) => passaBusca(r) && passaStatus(r, estado.status));
+    const base = filtra(["mes"]);
     const mapa = {};
     base.forEach((r) => { const k = mesDe(r); (mapa[k] = mapa[k] || []).push(r); });
     const chaves = Object.keys(mapa).filter((k) => k !== "sem").sort();
@@ -155,33 +218,73 @@
     $("cartMeses").innerHTML = h;
   }
 
-  function filtrados() {
-    return DADOS.filter((r) => passaStatus(r, estado.status) && passaBusca(r) && (estado.mes === "todos" || mesDe(r) === estado.mes));
+  const chaveOrd = (r) => {
+    const c = estado.ord.col;
+    if (c === "sit") return SIT_ORD[r.sit];
+    if (c === "cliente") return norm(r.cliente);
+    if (c === "pv") return parseInt(r.pv, 10) || 0;
+    if (c === "valor" || c === "etapa") return r[c] || 0;
+    return r[c] || "9999-12-31"; // datas sem valor vão pro fim
+  };
+  function ordena(lista) {
+    const d = estado.ord.dir;
+    return lista.slice().sort((a, b) => { const x = chaveOrd(a), y = chaveOrd(b); return (x < y ? -1 : x > y ? 1 : 0) * d; });
+  }
+
+  function hl(texto) {
+    const t = String(texto == null ? "" : texto);
+    if (!estado.busca) return esc(t);
+    const n = norm(t);
+    if (n.length !== t.length) return esc(t);
+    const marcas = new Array(t.length).fill(false);
+    estado.busca.split(/\s+/).forEach((p) => { if (!p) return; let i = n.indexOf(p); while (i >= 0) { for (let j = i; j < i + p.length; j++) marcas[j] = true; i = n.indexOf(p, i + 1); } });
+    let out = "", aberto = false;
+    for (let i = 0; i < t.length; i++) {
+      if (marcas[i] && !aberto) { out += '<mark class="cart-hl">'; aberto = true; }
+      if (!marcas[i] && aberto) { out += "</mark>"; aberto = false; }
+      out += esc(t[i]);
+    }
+    return out + (aberto ? "</mark>" : "");
+  }
+
+  function subPedido(r) {
+    const p = [];
+    if (r.pc) p.push("PC " + r.pc);
+    if (r.proposta) p.push("Prop. " + r.proposta);
+    if (r.contrato) p.push("Ctr. " + r.contrato);
+    if (r.nf) p.push("NF " + r.nf);
+    return p.length ? '<div class="cart-sub">' + hl(p.join(" · ")) + "</div>" : "";
   }
 
   function renderTabela() {
-    const lista = filtrados();
+    const lista = ordena(filtra());
     $("cartResumo").innerHTML = "<strong>" + lista.length + "</strong> pedido(s) · <strong>" + brl(soma(lista)) + "</strong>";
+    document.querySelectorAll(".cart-tabela th.ord").forEach((th) => {
+      th.querySelector(".seta") && th.querySelector(".seta").remove();
+      if (th.dataset.ord === estado.ord.col) th.insertAdjacentHTML("beforeend", ' <span class="seta">' + (estado.ord.dir > 0 ? "▲" : "▼") + "</span>");
+    });
     if (!lista.length) {
-      $("cartCorpo").innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">Nenhum pedido com esses filtros.</td></tr>';
+      $("cartCorpo").innerHTML = '<tr><td colspan="9" class="text-center text-muted py-4">Nenhum pedido com esses filtros.</td></tr>';
       return;
     }
     $("cartCorpo").innerHTML = lista.map((r) => {
       const e = ETAPAS[r.etapa];
       const dataEtapa = r.data_etapa ? ' <span class="fw-normal">' + dCurta(r.data_etapa) + "</span>" : "";
-      return '<tr data-pv="' + esc(r.pv) + '" data-cliente="' + esc(r.cliente) + '" class="' + (estado.pedido === r.pv ? "sel" : "") + '">' +
-        '<td class="fw-semibold">' + esc(r.pv) + (r.so_operacao ? ' <span class="badge bg-secondary" title="Ainda não lançado em Gestão Produção">só Operação</span>' : "") + "</td>" +
-        '<td class="text-truncate" style="max-width:240px" title="' + esc(r.cliente) + '">' + esc(r.cliente) + "</td>" +
-        '<td class="text-truncate text-muted small" style="max-width:220px" title="' + esc(r.produto) + '">' + esc(r.produto || "—") + "</td>" +
+      const loc = [r.uf, r.frete].filter(Boolean).join(" · ");
+      return '<tr data-pv="' + esc(r.pv) + '" class="' + (estado.pedido === r.pv ? "sel" : "") + '">' +
+        '<td class="fw-semibold cell-pv">' + hl(r.pv) + (r.so_operacao ? ' <span class="badge bg-secondary" title="Ainda não lançado em Gestão Produção">só Operação</span>' : "") + subPedido(r) + "</td>" +
+        '<td style="max-width:175px"><div class="text-truncate" title="' + esc(r.cliente) + '">' + hl(r.cliente) + "</div>" + (loc ? '<div class="cart-sub">' + hl(loc) + "</div>" : "") + "</td>" +
+        '<td class="text-truncate text-muted small" style="max-width:140px" title="' + esc(r.produtos || r.produto) + '">' + hl(r.produto || "—") + "</td>" +
         '<td class="text-end text-nowrap">' + brl(r.valor) + "</td>" +
-        '<td class="text-nowrap">' + dBR(r.prazo) + "</td>" +
+        '<td class="text-nowrap">' + dAA(r.inclusao) + "</td>" +
+        '<td class="text-nowrap">' + dAA(r.prazo) + "</td>" +
         '<td><span class="cart-etapa" style="background:' + e[1] + '22;color:' + e[1] + '">' + esc(e[0]) + dataEtapa + "</span></td>" +
-        '<td class="text-nowrap">' + (r.etapa <= 3 && !(r.etapa === 3 && !r.previsao) ? dBR(r.previsao) : '<span class="text-muted">—</span>') + "</td>" +
+        '<td class="text-nowrap">' + (r.etapa <= 3 && !(r.etapa === 3 && !r.previsao) ? dAA(r.previsao) : '<span class="text-muted">—</span>') + "</td>" +
         '<td><span class="cart-sit ' + SIT[r.sit] + '"><i class="bi ' + SIT_ICON[r.sit] + '"></i> ' + esc(r.sit_label) + "</span></td></tr>";
     }).join("");
   }
 
-  function render() { renderChips(); renderMeses(); renderTabela(); }
+  function render() { renderChips(); renderSelects(); renderMeses(); renderTabela(); }
 
   function abrirDetalhe(pv) {
     estado.pedido = pv;
@@ -198,11 +301,25 @@
       .catch(() => { alvo.innerHTML = '<div class="alert alert-danger">Não foi possível carregar o pedido agora. Tente de novo.</div>'; });
   }
 
+  function exportarCsv() {
+    const lista = ordena(filtra());
+    const cab = ["Pedido", "Cliente", "UF", "Cidade", "Frete", "Tipo de pedido", "Proposta", "Pedido de compra do cliente", "Contrato", "NF", "Produtos", "Valor (R$)", "Inclusão", "Prazo do cliente", "Etapa", "Data da etapa", "Previsão PCP", "Situação"];
+    const cel = (v) => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
+    const linhas = lista.map((r) => [r.pv, r.cliente, r.uf, r.cidade, r.frete, r.tipo, r.proposta, r.pc, r.contrato, r.nf, r.produtos || r.produto,
+      String(r.valor || 0).replace(".", ","), dBR(r.inclusao), dBR(r.prazo), ETAPAS[r.etapa][0], dBR(r.data_etapa), dBR(r.previsao), r.sit_label].map(cel).join(";"));
+    const blob = new Blob(["\ufeff" + [cab.map(cel).join(";")].concat(linhas).join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "carteira_" + new Date().toISOString().slice(0, 10) + ".csv";
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
   document.addEventListener("click", (e) => {
     const chip = e.target.closest(".cart-chip");
     if (chip) { estado.status = chip.dataset.status; render(); return; }
     const mes = e.target.closest(".cart-mes");
     if (mes) { estado.mes = mes.dataset.mes; render(); return; }
+    const th = e.target.closest(".cart-tabela th.ord");
+    if (th) { const c = th.dataset.ord; estado.ord = { col: c, dir: estado.ord.col === c ? -estado.ord.dir : 1 }; renderTabela(); return; }
     const tr = e.target.closest("#cartCorpo tr[data-pv]");
     if (tr) { abrirDetalhe(tr.dataset.pv); return; }
     if (e.target.closest("#cartFechar")) {
@@ -222,7 +339,15 @@
   });
   $("cartBusca").addEventListener("input", (e) => { estado.busca = norm(e.target.value).trim(); render(); });
   $("cartBase").addEventListener("change", (e) => { estado.base = e.target.value; estado.mes = "todos"; render(); });
-  $("cartLimpar").addEventListener("click", () => { estado.status = "aberto"; estado.mes = "todos"; estado.busca = ""; $("cartBusca").value = ""; render(); });
+  document.querySelectorAll("select[data-f]").forEach((s) => s.addEventListener("change", () => { estado.f[s.dataset.f] = s.value; render(); }));
+  document.querySelectorAll("input[data-d]").forEach((i) => i.addEventListener("change", () => { estado.d[i.dataset.d] = i.value; render(); }));
+  $("cartCsv").addEventListener("click", exportarCsv);
+  $("cartLimpar").addEventListener("click", () => {
+    estado.status = "aberto"; estado.mes = "todos"; estado.busca = ""; $("cartBusca").value = "";
+    estado.f = { uf: "", cliente: "", frete: "", tipo: "", sit: "" }; estado.d = { inclDe: "", inclAte: "", prazoDe: "", prazoAte: "" };
+    document.querySelectorAll("input[data-d]").forEach((i) => { i.value = ""; });
+    render();
+  });
 
   render();
 })();

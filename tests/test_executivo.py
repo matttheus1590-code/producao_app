@@ -38,6 +38,18 @@ def test_carteira_so_com_pedidos_do_vendedor(app, carteira_base):
     assert {l["pv"] for l in _linhas(c.get("/consulta-pedido/carteira"))} == {"9001", "9002"}
 
 
+def test_carteira_traz_campos_pesquisaveis(app, carteira_base):
+    with app.app_context():
+        go = PedidoOperacao.query.filter_by(pedido_venda="9001").first()
+        go.go_pedido_compra_cliente, go.go_proposta, go.go_numero_nf = "PC-4500123", "PROP-77/26", "8899"
+        db.session.commit()
+    c = app.test_client()
+    entrar(c, "t_exec_joao")
+    linha = next(l for l in _linhas(c.get("/consulta-pedido/carteira")) if l["pv"] == "9001")
+    assert (linha["pc"], linha["proposta"], linha["nf"]) == ("PC-4500123", "PROP-77/26", "8899")
+    assert "Pig" in linha["produtos"] and linha["uf"] == "" or linha["uf"].isupper()
+
+
 def test_detalhe_e_busca_nao_vazam_pedido_de_outro_vendedor(app, carteira_base):
     c = app.test_client()
     entrar(c, "t_exec_joao")
