@@ -538,6 +538,19 @@ class Usuario(UserMixin, db.Model):
         return self.ativo
 
 
+class VendedorAlias(db.Model):
+    """Regra de unificação de vendedor (16/12/2026): grafia -> nome único. Aplicada sozinha a todo
+    Pedido/PedidoOperacao salvo (ver vendedores.registrar_listeners), pra planilha/digitação nunca
+    recriar a duplicata ("JOSE", "JOSÉ CARLOS" -> "José Carlos Esmeraldo")."""
+
+    __tablename__ = "vendedor_aliases"
+
+    id = db.Column(db.Integer, primary_key=True)
+    alias_norm = db.Column(db.String(200), unique=True, nullable=False)  # grafia sem acento/maiúscula
+    canonico = db.Column(db.String(120), nullable=False)                  # nome único
+    criado_em = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 class Estacao(db.Model):
     """Estação de produção — antes era só uma lista fixa (ESTACOES) em Python,
     agora é uma tabela de verdade, o que permite ordenar, desativar e (no

@@ -18,11 +18,12 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
-from sqlalchemy import and_, case, extract, false, func, inspect, not_, or_, text, true
+from sqlalchemy import and_, case, event, extract, false, func, inspect, not_, or_, text, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 import logistica_api
+import vendedores as vend_mod
 import seguranca
 import planta360
 import regras_prazo
@@ -32,6 +33,7 @@ from extensions import db, login_manager
 from models import (
     APONTAMENTO_MOTIVOS_PAUSA,
     AutorizacaoFaturamento,
+    VendedorAlias,
     AutorizacaoVolume,
     FaturamentoRealizadoLinha,
     FaturamentoComentarioMes,
@@ -271,6 +273,10 @@ def _parse_campo_go(campo, f):
     if campo in _GO_CAMPOS_FLOAT:
         return _parse_valor_br(f.get(campo, ""))
     return f.get(campo, "").strip() or None
+
+
+# Todo Pedido/PedidoOperacao salvo passa pelo nome único do vendedor (regras da tela Administração > Vendedores).
+vend_mod.registrar_listeners(event, (Pedido, PedidoOperacao), VendedorAlias)
 
 
 def _resolve_database_uri():
@@ -16782,8 +16788,7 @@ def _buscar_pedidos_para_status(termo, limite=12, chaves=None):
 # ----------------------------------------------------------------------
 def _norm_vendedor(valor):
     """Nome de vendedor comparável: sem acento, maiúsculo, espaços únicos."""
-    t = unicodedata.normalize("NFKD", str(valor or "")).encode("ascii", "ignore").decode()
-    return re.sub(r"\s+", " ", t).strip().upper()
+    return vend_mod.norm_vendedor(valor)
 
 
 def _nomes_vendedor_vinculo(texto):
@@ -16791,30 +16796,39 @@ def _nomes_vendedor_vinculo(texto):
     return {n for n in (_norm_vendedor(x) for x in re.split(r"[;\n]", texto or "")) if n}
 
 
+def _canon_vendedor(valor, mapa):
+    """Chave comparável do vendedor JÁ unificado: aplica a regra "grafia -> nome único" (tela
+    Administração > Vendedores) e normaliza. Assim "JOSE" e "José Carlos Esmeraldo" são a mesma pessoa
+    mesmo que algum pedido antigo ainda esteja com a grafia velha."""
+    return _norm_vendedor(vend_mod.nome_unico((valor or "").strip(), mapa))
+
+
 def _vendedores_cadastrados():
-    """{nome normalizado: nome como aparece (1ª grafia)} de Produção + Operação."""
+    """{chave do nome único: nome único (exibição)} de Produção + Operação."""
+    mapa = vend_mod.mapa_aliases(db.session, VendedorAlias)
     nomes = {}
     for col in (Pedido.vendedor, PedidoOperacao.vendedor):
         for (v,) in db.session.query(col).filter(col.isnot(None)).distinct().all():
-            n = _norm_vendedor(v)
-            if n:
-                nomes.setdefault(n, v.strip())
+            k = _canon_vendedor(v, mapa)
+            if k:
+                nomes.setdefault(k, vend_mod.nome_unico(v.strip(), mapa))
     return nomes
 
 
 def _pedidos_do_vendedor(nomes_norm):
-    """Pedidos de um vendedor (um ou mais nomes normalizados), unindo Gestão
-    Produção e Gestão Operação pelo nº do pedido de venda.
-    Devolve {chave_pedido_venda: {"pedidos": [Pedido...], "go": PedidoOperacao|None}}.
-    Regra de dono: o vendedor de Produção (1º preenchido) manda; sem ele, o da
-    Operação — assim um pedido nunca aparece pra dois executivos."""
+    """Pedidos de um vendedor (um ou mais nomes), unindo Gestão Produção e Gestão Operação pelo nº do
+    pedido de venda. Devolve {chave_pedido_venda: {"pedidos": [Pedido...], "go": PedidoOperacao|None}}.
+    Regra de dono: o vendedor de Produção (1º preenchido) manda; sem ele, o da Operação — assim um
+    pedido nunca aparece pra dois executivos. A comparação usa o nome único (aliases)."""
     if not nomes_norm:
         return {}
+    mapa = vend_mod.mapa_aliases(db.session, VendedorAlias)
+    alvo = {_canon_vendedor(n, mapa) for n in nomes_norm}
     candidatos = set()
     for modelo in (Pedido, PedidoOperacao):
         brutos = [
             v for (v,) in db.session.query(modelo.vendedor).filter(modelo.vendedor.isnot(None)).distinct().all()
-            if _norm_vendedor(v) in nomes_norm
+            if _canon_vendedor(v, mapa) in alvo
         ]
         if not brutos:
             continue
@@ -16842,11 +16856,11 @@ def _pedidos_do_vendedor(nomes_norm):
                 grupos[_normalizar_pedido_venda(g.pedido_venda)]["go"] = g
     donos = {}
     for chave, g in grupos.items():
-        dono = next((_norm_vendedor(p.vendedor) for p in g["pedidos"] if _norm_vendedor(p.vendedor)), "")
+        dono = next((_canon_vendedor(p.vendedor, mapa) for p in g["pedidos"] if _canon_vendedor(p.vendedor, mapa)), "")
         if not dono and g["go"] is not None:
-            dono = _norm_vendedor(g["go"].vendedor)
+            dono = _canon_vendedor(g["go"].vendedor, mapa)
         donos[chave] = dono
-    return {c: g for c, g in grupos.items() if donos[c] in nomes_norm}
+    return {c: g for c, g in grupos.items() if donos[c] in alvo}
 
 
 def _chaves_pedidos_do_executivo(usuario):
@@ -30266,6 +30280,81 @@ def register_routes(app):
                 "info",
             )
         return redirect(url_for("usuarios_lista"))
+
+    # ------------------------------------------------------------------
+    # Administração > Vendedores (pedido do Bruno, 16/12/2026): "tem muita duplicata nos nomes — quero
+    # um nome só (ex.: JOSÉ CARLOS / JOSÉ CARLOS ESMERALDO -> José Carlos Esmeraldo); pode até atualizar
+    # dentro dos pedidos". A tela sugere o nome único de cada grafia; o admin ajusta e aplica: grava a
+    # regra (VendedorAlias, vale pra tudo que for salvo/importado depois) e troca o nome nos pedidos de
+    # Gestão Produção e Gestão Operação.
+    # ------------------------------------------------------------------
+    def _contagens_vendedores():
+        contagens = {}
+        for idx, modelo in enumerate((Pedido, PedidoOperacao)):
+            for v, n in db.session.query(modelo.vendedor, func.count()).filter(modelo.vendedor.isnot(None)).group_by(modelo.vendedor).all():
+                if v and v.strip():
+                    contagens.setdefault(v, [0, 0])[idx] += n
+        return contagens
+
+    @app.route("/admin/vendedores")
+    @requer_role("ADMIN")
+    def admin_vendedores():
+        contagens = _contagens_vendedores()
+        sug = vend_mod.sugerir_unificacao({k: sum(v) for k, v in contagens.items()})
+        grupos = {}
+        for raw, (novo, motivo) in sug.items():
+            grupos.setdefault(novo, []).append({"orig": raw, "novo": novo, "motivo": motivo, "prod": contagens[raw][0], "oper": contagens[raw][1]})
+        lista = []
+        for novo, itens in sorted(grupos.items(), key=lambda kv: _norm_vendedor(kv[0])):
+            itens.sort(key=lambda r: -(r["prod"] + r["oper"]))
+            lista.append({"nome": novo, "itens": itens, "muda": any(r["orig"] != r["novo"] for r in itens),
+                          "confira": any(r["motivo"] == "confira" for r in itens)})
+        aliases = VendedorAlias.query.order_by(VendedorAlias.canonico, VendedorAlias.alias_norm).all()
+        return render_template("admin_vendedores.html", grupos=lista, n_nomes=len(contagens), n_unicos=len(lista), aliases=aliases)
+
+    @app.route("/admin/vendedores/aplicar", methods=["POST"])
+    @requer_role("ADMIN")
+    def admin_vendedores_aplicar():
+        origs = request.form.getlist("orig")
+        novos = request.form.getlist("novo")
+        n_ped = n_op = n_regras = 0
+        for orig, novo in zip(origs, novos):
+            novo = re.sub(r"\s+", " ", (novo or "").strip())[:120]
+            if not orig or not novo or novo == orig:
+                continue
+            chave = _norm_vendedor(orig)
+            if chave != _norm_vendedor(novo):
+                regra = VendedorAlias.query.filter_by(alias_norm=chave).first()
+                if regra is None:
+                    db.session.add(VendedorAlias(alias_norm=chave, canonico=novo))
+                else:
+                    regra.canonico = novo
+                n_regras += 1
+            for modelo, rotulo in ((Pedido, "p"), (PedidoOperacao, "o")):
+                valores = {"vendedor": novo}
+                if hasattr(modelo, "atualizado_em"):
+                    valores["atualizado_em"] = modelo.atualizado_em  # não conta como "editado agora"
+                n = db.session.query(modelo).filter(modelo.vendedor == orig).update(valores, synchronize_session=False)
+                if rotulo == "p":
+                    n_ped += n
+                else:
+                    n_op += n
+        db.session.commit()
+        vend_mod.invalidar_cache()
+        app.logger.info("Vendedores unificados por %s: %d regra(s), %d pedido(s) de Produção, %d de Operação.", current_user.username, n_regras, n_ped, n_op)
+        flash(f"Vendedores unificados: {n_ped} pedido(s) em Gestão Produção e {n_op} em Gestão Operação atualizados; {n_regras} regra(s) gravada(s) para os próximos pedidos.", "success")
+        return redirect(url_for("admin_vendedores"))
+
+    @app.route("/admin/vendedores/regra/<int:regra_id>/excluir", methods=["POST"])
+    @requer_role("ADMIN")
+    def admin_vendedores_regra_excluir(regra_id):
+        regra = db.session.get(VendedorAlias, regra_id)
+        if regra is not None:
+            db.session.delete(regra)
+            db.session.commit()
+            vend_mod.invalidar_cache()
+            flash("Regra removida (os pedidos já atualizados continuam com o nome único).", "info")
+        return redirect(url_for("admin_vendedores"))
 
     # ------------------------------------------------------------------
     # Zerar dados de teste (pedido do Bruno, 28/08/2026; ampliado pra

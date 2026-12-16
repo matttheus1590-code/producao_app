@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Vendedores · unificar nomes · Gestão da Produção e Operação{% endblock %}
+{% block content %}
+
+<div class="d-flex justify-content-between align-items-center mb-2">
+  <h4 class="mb-0"><i class="bi bi-person-badge"></i> Vendedores — unificar nomes</h4>
+</div>
+<p class="text-muted small mb-3">
+  Hoje há <strong>{{ n_nomes }}</strong> grafias de vendedor nos pedidos, que correspondem a <strong>{{ n_unicos }}</strong> pessoa(s).
+  Em cada grupo abaixo, o campo <em>Nome único</em> já vem sugerido (o nome mais completo). Ajuste se precisar e clique em
+  <strong>Aplicar</strong>: o nome é trocado nos pedidos de Gestão Produção e Gestão Operação e a regra fica gravada, então
+  planilhas e pedidos novos com a grafia antiga já entram com o nome único.
+  Linhas marcadas <span class="badge bg-warning text-dark">confira</span> foram unificadas só pelo primeiro nome ou por grafia parecida.
+</p>
+
+<form method="post" action="{{ url_for('admin_vendedores_aplicar') }}" id="formVend"
+      onsubmit="return confirm('Aplicar a unificação? Os nomes serão trocados nos pedidos (Produção e Operação).');">
+  {% for g in grupos %}
+  <div class="card shadow-sm mb-2 {{ 'border-warning' if g.confira else '' }}">
+    <div class="card-header py-1 d-flex justify-content-between align-items-center bg-white">
+      <strong>{{ g.nome }}</strong>
+      <span class="small text-muted">{{ g.itens|length }} grafia(s){% if not g.muda %} · já está unificado{% endif %}</span>
+    </div>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle mb-0">
+        <thead class="table-light"><tr><th>Como está nos pedidos</th><th class="text-end">Produção</th><th class="text-end">Operação</th><th style="width:38%">Nome único</th><th></th></tr></thead>
+        <tbody>
+        {% for r in g.itens %}
+          <tr>
+            <td>{{ r.orig }}<input type="hidden" name="orig" value="{{ r.orig }}"></td>
+            <td class="text-end">{{ r.prod }}</td>
+            <td class="text-end">{{ r.oper }}</td>
+            <td><input type="text" class="form-control form-control-sm" name="novo" value="{{ r.novo }}" maxlength="120" required></td>
+            <td>{% if r.motivo == 'confira' %}<span class="badge bg-warning text-dark">confira</span>{% elif r.orig != r.novo %}<span class="badge bg-info text-dark">será ajustado</span>{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endfor %}
+  <div class="d-flex justify-content-end my-3">
+    <button type="submit" class="btn btn-primary"><i class="bi bi-check2-circle"></i> Aplicar unificação</button>
+  </div>
+</form>
+
+{% if aliases %}
+<h6 class="mt-4">Regras gravadas</h6>
+<p class="text-muted small">Toda vez que um pedido for salvo/importado com a grafia da esquerda, ele passa a ficar com o nome da direita.</p>
+<div class="table-responsive">
+  <table class="table table-sm align-middle bg-white">
+    <thead class="table-light"><tr><th>Grafia (sem acento)</th><th>Vira</th><th></th></tr></thead>
+    <tbody>
+    {% for a in aliases %}
+      <tr><td>{{ a.alias_norm }}</td><td>{{ a.canonico }}</td>
+        <td class="text-end"><form method="post" action="{{ url_for('admin_vendedores_regra_excluir', regra_id=a.id) }}" class="d-inline" onsubmit="return confirm('Remover esta regra?');">
+          <button class="btn btn-sm btn-outline-secondary"><i class="bi bi-trash"></i></button></form></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

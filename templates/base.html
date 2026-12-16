@@ -199,6 +199,9 @@
         <a class="app-nav-link {% if request.endpoint and request.endpoint.startswith('usuarios_') %}active{% endif %}" href="{{ url_for('usuarios_lista') }}">
           <span>👥 Usuários</span>
         </a>
+        <a class="app-nav-link {% if request.endpoint and request.endpoint.startswith('admin_vendedores') %}active{% endif %}" href="{{ url_for('admin_vendedores') }}">
+          <span>🧑‍💼 Vendedores (unificar nomes)</span>
+        </a>
         <a class="app-nav-link {% if request.endpoint and request.endpoint.startswith('admin_zerar_dados') %}active{% endif %}" href="{{ url_for('admin_zerar_dados') }}">
           <span>🧹 Zerar dados de teste</span>
         </a>
