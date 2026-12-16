@@ -20,6 +20,15 @@ Papéis existentes:
            programação do PCP por semana). Mesmo mecanismo do PD: qualquer
            rota fora do allowlist ENDPOINTS_PERMITIDOS_COMERCIAL devolve 403.
 
+  EXECUTIVO - executivo de vendas (pedido do Bruno, 16/12/2026): só LEITURA e só
+           a área Consulta Pedido, e SÓ dos pedidos dele — a carteira
+           ("Minha carteira") e o status completo de cada pedido. O vínculo é o
+           campo Usuario.vendedor_vinculo (nome do vendedor como está em
+           Pedido.vendedor / PedidoOperacao.vendedor). A restrição por pedido é
+           feita no servidor (ver _pedidos_do_executivo em app.py), não só na
+           tela: a busca, as sugestões e o detalhe só devolvem pedido dele. A aba
+           "Planejamento PCP" (que lista pedidos de todos) fica de fora.
+
   COMERCIAL_GERAL - comercial com visão ampla (pedido do Bruno, 13/10/2026, caso
            da Andrieli; refeito em 19/10/2026 junto com o caso do Roberto): só
            LEITURA de (1) Gestão Operação completa (Operação 360, Expedição/
@@ -45,7 +54,7 @@ from functools import wraps
 from flask import abort
 from flask_login import current_user, login_required
 
-ROLES = ("ADMIN", "PCP", "LIDER", "GESTAO", "PD", "COMERCIAL", "COMERCIAL_GERAL")
+ROLES = ("ADMIN", "PCP", "LIDER", "GESTAO", "PD", "COMERCIAL", "COMERCIAL_GERAL", "EXECUTIVO")
 
 ROLES_LABELS = {
     "ADMIN": "Administrador",
@@ -55,6 +64,7 @@ ROLES_LABELS = {
     "PD": "Líder de P&D",
     "COMERCIAL": "Comercial",
     "COMERCIAL_GERAL": "Comercial (Gestão Operação + Listagem/Programação/Faturamento)",
+    "EXECUTIVO": "Executivo de vendas (só a própria carteira)",
 }
 
 # Endpoints (nomes de rota Flask, não caminhos de URL) que o papel PD pode
@@ -76,6 +86,14 @@ ENDPOINTS_PERMITIDOS_PD = {
 ENDPOINTS_PERMITIDOS_COMERCIAL = {
     "consulta_pedido", "consulta_pedido_busca_sugestoes", "consulta_pedido_busca_detalhe",
     "consulta_planejamento_pcp", "relatorio_listagem_geral_semanal_pdf", "relatorio_listagem_geral_semanal_pptx",
+}
+
+# Endpoints que o EXECUTIVO (vendas) pode acessar — só a Consulta Pedido (busca,
+# detalhe e carteira). Cada uma dessas rotas filtra pelos pedidos do próprio
+# executivo; Planejamento PCP e PDFs semanais ficam de fora (mostram todos).
+ENDPOINTS_PERMITIDOS_EXECUTIVO = {
+    "consulta_pedido", "consulta_pedido_busca_sugestoes", "consulta_pedido_busca_detalhe",
+    "consulta_carteira",
 }
 
 # Endpoints (nomes de rota Flask) que o COMERCIAL_GERAL pode acessar, além de
@@ -119,7 +137,7 @@ def pode_acessar_endpoint(usuario, endpoint):
     já era restrito por papel, via `requer_role`/`pode_editar_estacao`)."""
     if not usuario or not usuario.is_authenticated:
         return True  # quem não está logado nem chega aqui — @login_required cuida disso antes
-    if usuario.role not in ("PD", "COMERCIAL", "COMERCIAL_GERAL"):
+    if usuario.role not in ("PD", "COMERCIAL", "COMERCIAL_GERAL", "EXECUTIVO"):
         return True
     if endpoint in ENDPOINTS_SEMPRE_LIVRES:
         return True
@@ -127,14 +145,16 @@ def pode_acessar_endpoint(usuario, endpoint):
         return endpoint in ENDPOINTS_PERMITIDOS_COMERCIAL_GERAL or endpoint.startswith(PREFIXO_GESTAO_OPERACAO)
     if usuario.role == "COMERCIAL":
         return endpoint in ENDPOINTS_PERMITIDOS_COMERCIAL
+    if usuario.role == "EXECUTIVO":
+        return endpoint in ENDPOINTS_PERMITIDOS_EXECUTIVO
     return endpoint in ENDPOINTS_PERMITIDOS_PD
 
 
 def ve_pd_qualidade_custos(usuario):
     """False pros papéis que NÃO enxergam P&D, Qualidade e Gestão de Custos
-    (COMERCIAL e COMERCIAL_GERAL) — usado nos templates pra esconder menus,
+    (COMERCIAL, COMERCIAL_GERAL e EXECUTIVO) — usado nos templates pra esconder menus,
     colunas e links dessas áreas (senão virariam links que dão 403)."""
-    return not (usuario and usuario.is_authenticated and usuario.role in ("COMERCIAL", "COMERCIAL_GERAL"))
+    return not (usuario and usuario.is_authenticated and usuario.role in ("COMERCIAL", "COMERCIAL_GERAL", "EXECUTIVO"))
 
 
 def requer_role(*roles_permitidos):

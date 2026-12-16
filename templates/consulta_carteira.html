@@ -1,0 +1,231 @@
+{% extends "base.html" %}
+{% block title %}{{ "Minha carteira" if executivo else "Carteira por executivo" }} · Gestão da Produção e Operação{% endblock %}
+{% block content %}
+
+{# Carteira do executivo de vendas (pedido do Bruno, 16/12/2026). Lista leve de TODOS os pedidos do
+   vendedor com filtros instantâneos (mês, etapa, busca) e, ao clicar num pedido, o status completo
+   (o mesmo painel da aba "Consultar pedido") abre logo abaixo, nesta mesma tela. #}
+
+<h4 class="mb-3">🔍 Consulta Pedido/Planejamento PCP</h4>
+{% set aba_ativa = 'carteira' %}{% include "_consulta_abas.html" %}
+
+<style>
+  .cart-chip { border: 1px solid #dee2e6; background: #fff; border-radius: 10px; padding: .45rem .8rem; cursor: pointer; text-align: left; line-height: 1.15; min-width: 118px; transition: box-shadow .12s, border-color .12s; }
+  .cart-chip:hover { box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+  .cart-chip .cc-n { font-size: 1.35rem; font-weight: 700; }
+  .cart-chip .cc-l { font-size: .74rem; color: #6c757d; text-transform: uppercase; letter-spacing: .02em; }
+  .cart-chip .cc-v { font-size: .74rem; color: #6c757d; }
+  .cart-chip.ativo { border-color: var(--cc, #0d6efd); box-shadow: 0 0 0 2px var(--cc, #0d6efd) inset; background: #f8fbff; }
+  .cart-mes { border: 1px solid #dee2e6; background: #fff; border-radius: 999px; padding: .2rem .7rem; font-size: .82rem; cursor: pointer; white-space: nowrap; }
+  .cart-mes.ativo { background: #0d6efd; border-color: #0d6efd; color: #fff; }
+  .cart-mes small { opacity: .75; }
+  .cart-tabela-wrap { max-height: 52vh; overflow: auto; }
+  .cart-tabela thead th { position: sticky; top: 0; z-index: 2; background: #f8f9fa; font-size: .78rem; text-transform: uppercase; color: #6c757d; white-space: nowrap; }
+  .cart-tabela tbody tr { cursor: pointer; }
+  .cart-tabela tbody tr.sel > * { background: #e7f1ff !important; }
+  .cart-etapa { display: inline-flex; align-items: center; gap: .35rem; border-radius: 999px; padding: .1rem .55rem; font-size: .78rem; font-weight: 600; white-space: nowrap; }
+  .cart-sit { font-size: .78rem; white-space: nowrap; }
+</style>
+
+{% if not executivo %}
+<form method="get" class="card shadow-sm mb-3"><div class="card-body py-2 d-flex flex-wrap align-items-center gap-2">
+  <label class="small text-muted mb-0" for="selVendedor"><i class="bi bi-person-badge"></i> Executivo / vendedor</label>
+  <select class="form-select form-select-sm" style="max-width: 320px;" name="vendedor" id="selVendedor" onchange="this.form.submit()">
+    <option value="">Escolha…</option>
+    {% for v in vendedores %}<option value="{{ v }}" {{ 'selected' if v == vendedor_sel }}>{{ v }}</option>{% endfor %}
+  </select>
+  <span class="small text-muted">Você vê a carteira como o executivo escolhido enxerga.</span>
+</div></form>
+{% endif %}
+
+{% if executivo and sem_vinculo %}
+<div class="alert alert-warning"><i class="bi bi-exclamation-triangle"></i> Seu usuário ainda não está vinculado a um vendedor. Peça ao administrador para informar o seu nome de vendedor em <strong>Usuários</strong>.</div>
+{% elif not executivo and not vendedor_sel %}
+<div class="text-center text-muted py-5"><i class="bi bi-briefcase" style="font-size:2.2rem;"></i><p class="mb-0 mt-2">Escolha um executivo acima para ver a carteira dele.</p></div>
+{% elif not linhas %}
+<div class="text-center text-muted py-5"><i class="bi bi-inbox" style="font-size:2.2rem;"></i><p class="mb-0 mt-2">Nenhum pedido encontrado para <strong>{{ titulo }}</strong>. Confira se o nome do vendedor nos pedidos é o mesmo do vínculo.</p></div>
+{% else %}
+
+<div class="d-flex flex-wrap align-items-baseline gap-2 mb-2">
+  <h5 class="mb-0">{{ titulo }}</h5>
+  <span class="text-muted small">carteira completa · posição de {{ hoje[8:10] }}/{{ hoje[5:7] }}/{{ hoje[0:4] }}</span>
+</div>
+
+<div id="cartChips" class="d-flex flex-wrap gap-2 mb-3"></div>
+
+<div class="card shadow-sm mb-3"><div class="card-body py-2">
+  <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
+    <div class="input-group input-group-sm" style="max-width: 320px;">
+      <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
+      <input type="text" class="form-control" id="cartBusca" placeholder="Pedido, cliente ou produto…" autocomplete="off">
+    </div>
+    <div class="d-flex align-items-center gap-1 ms-auto">
+      <label class="small text-muted mb-0" for="cartBase">Mês por</label>
+      <select class="form-select form-select-sm" id="cartBase" style="width:auto;">
+        <option value="prazo">Prazo do cliente</option>
+        <option value="previsao">Previsão de liberação PCP</option>
+        <option value="inclusao">Inclusão do pedido</option>
+      </select>
+    </div>
+  </div>
+  <div id="cartMeses" class="d-flex flex-wrap gap-1"></div>
+</div></div>
+
+<div class="d-flex justify-content-between align-items-center mb-1">
+  <div class="small text-muted" id="cartResumo"></div>
+  <button type="button" class="btn btn-sm btn-outline-secondary" id="cartLimpar"><i class="bi bi-x-circle"></i> Limpar filtros</button>
+</div>
+<div class="card shadow-sm mb-3"><div class="cart-tabela-wrap">
+  <table class="table table-hover table-sm align-middle mb-0 cart-tabela">
+    <thead><tr>
+      <th>Pedido</th><th>Cliente</th><th>Produto</th><th class="text-end">Valor</th>
+      <th>Prazo cliente</th><th>Etapa</th><th>Previsão PCP</th><th>Situação</th>
+    </tr></thead>
+    <tbody id="cartCorpo"></tbody>
+  </table>
+</div></div>
+
+<div id="cartDetalhe" class="mb-4">
+  <div class="text-center text-muted py-4 small"><i class="bi bi-hand-index"></i> Clique em um pedido da lista para ver o status completo (produção, expedição, entrega e datas).</div>
+</div>
+
+<script id="cartDados" type="application/json">{{ linhas | tojson }}</script>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if linhas %}
+<script>
+(function () {
+  const HOJE = {{ hoje | tojson }};
+  const DADOS = JSON.parse(document.getElementById("cartDados").textContent);
+  const ETAPAS = { 1: ["Pendente produção", "#0d6efd"], 2: ["Em produção", "#12b886"], 3: ["Inspeção / Expedição", "#f59f00"], 4: ["Em transporte", "#7048e8"], 5: ["Entregue", "#198754"] };
+  const SIT = { ok: "text-success", sem: "text-muted", atencao: "text-warning", risco: "text-warning", atrasado: "text-danger" };
+  const SIT_ICON = { ok: "bi-check-circle", sem: "bi-dash-circle", atencao: "bi-exclamation-circle", risco: "bi-exclamation-triangle", atrasado: "bi-x-octagon" };
+  const MESES = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
+  // Filtro de status (um só): aberto (padrão), todos, e1..e5, atencao
+  const estado = { status: "aberto", mes: "todos", base: "prazo", busca: "", pedido: null };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const brl = (v) => "R$ " + (v || 0).toLocaleString("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: 0 });
+  const dBR = (iso) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(0, 4) : "—");
+  const dCurta = (iso) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "—");
+  const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const mesDe = (r) => { const d = r[estado.base]; return d ? d.slice(0, 7) : "sem"; };
+  const mesRotulo = (k) => (k === "sem" ? "Sem data" : MESES[parseInt(k.slice(5, 7), 10) - 1] + "/" + k.slice(2, 4));
+
+  const passaStatus = (r, s) => {
+    if (s === "todos") return true;
+    if (s === "aberto") return r.etapa < 5;
+    if (s === "atencao") return r.etapa < 5 && (r.sit === "atrasado" || r.sit === "risco" || r.sit === "atencao");
+    return r.etapa === parseInt(s.slice(1), 10);
+  };
+  const passaBusca = (r) => {
+    if (!estado.busca) return true;
+    const t = norm(r.pv + " " + r.cliente + " " + r.produto);
+    return estado.busca.split(/\s+/).every((p) => t.indexOf(p) >= 0);
+  };
+  const soma = (lista) => lista.reduce((a, r) => a + (r.valor || 0), 0);
+
+  function renderChips() {
+    // contagem de cada chip respeita busca e mês (não o próprio status)
+    const base = DADOS.filter((r) => passaBusca(r) && (estado.mes === "todos" || mesDe(r) === estado.mes));
+    const defs = [
+      ["aberto", "Em aberto", "#0d6efd"], ["todos", "Todos", "#6c757d"],
+      ["e1", "Pend. produção", ETAPAS[1][1]], ["e2", "Em produção", ETAPAS[2][1]], ["e3", "Inspeção / Exped.", ETAPAS[3][1]],
+      ["e4", "Em transporte", ETAPAS[4][1]], ["e5", "Entregues", ETAPAS[5][1]], ["atencao", "Pedem atenção", "#dc3545"],
+    ];
+    $("cartChips").innerHTML = defs.map((d) => {
+      const l = base.filter((r) => passaStatus(r, d[0]));
+      return '<button type="button" class="cart-chip' + (estado.status === d[0] ? " ativo" : "") + '" data-status="' + d[0] + '" style="--cc:' + d[2] + '">' +
+        '<div class="cc-l">' + d[1] + '</div><div class="cc-n" style="color:' + d[2] + '">' + l.length + '</div><div class="cc-v">' + brl(soma(l)) + "</div></button>";
+    }).join("");
+  }
+
+  function renderMeses() {
+    const base = DADOS.filter((r) => passaBusca(r) && passaStatus(r, estado.status));
+    const mapa = {};
+    base.forEach((r) => { const k = mesDe(r); (mapa[k] = mapa[k] || []).push(r); });
+    const chaves = Object.keys(mapa).filter((k) => k !== "sem").sort();
+    if (mapa.sem) chaves.push("sem");
+    if (estado.mes !== "todos" && chaves.indexOf(estado.mes) < 0) estado.mes = "todos";
+    let h = '<button type="button" class="cart-mes' + (estado.mes === "todos" ? " ativo" : "") + '" data-mes="todos">Todos os meses <small>' + base.length + "</small></button>";
+    h += chaves.map((k) => '<button type="button" class="cart-mes' + (estado.mes === k ? " ativo" : "") + '" data-mes="' + k + '">' + mesRotulo(k) + " <small>" + mapa[k].length + " · " + brl(soma(mapa[k])) + "</small></button>").join("");
+    $("cartMeses").innerHTML = h;
+  }
+
+  function filtrados() {
+    return DADOS.filter((r) => passaStatus(r, estado.status) && passaBusca(r) && (estado.mes === "todos" || mesDe(r) === estado.mes));
+  }
+
+  function renderTabela() {
+    const lista = filtrados();
+    $("cartResumo").innerHTML = "<strong>" + lista.length + "</strong> pedido(s) · <strong>" + brl(soma(lista)) + "</strong>";
+    if (!lista.length) {
+      $("cartCorpo").innerHTML = '<tr><td colspan="8" class="text-center text-muted py-4">Nenhum pedido com esses filtros.</td></tr>';
+      return;
+    }
+    $("cartCorpo").innerHTML = lista.map((r) => {
+      const e = ETAPAS[r.etapa];
+      const dataEtapa = r.data_etapa ? ' <span class="fw-normal">' + dCurta(r.data_etapa) + "</span>" : "";
+      return '<tr data-pv="' + esc(r.pv) + '" data-cliente="' + esc(r.cliente) + '" class="' + (estado.pedido === r.pv ? "sel" : "") + '">' +
+        '<td class="fw-semibold">' + esc(r.pv) + (r.so_operacao ? ' <span class="badge bg-secondary" title="Ainda não lançado em Gestão Produção">só Operação</span>' : "") + "</td>" +
+        '<td class="text-truncate" style="max-width:240px" title="' + esc(r.cliente) + '">' + esc(r.cliente) + "</td>" +
+        '<td class="text-truncate text-muted small" style="max-width:220px" title="' + esc(r.produto) + '">' + esc(r.produto || "—") + "</td>" +
+        '<td class="text-end text-nowrap">' + brl(r.valor) + "</td>" +
+        '<td class="text-nowrap">' + dBR(r.prazo) + "</td>" +
+        '<td><span class="cart-etapa" style="background:' + e[1] + '22;color:' + e[1] + '">' + esc(e[0]) + dataEtapa + "</span></td>" +
+        '<td class="text-nowrap">' + (r.etapa <= 3 && !(r.etapa === 3 && !r.previsao) ? dBR(r.previsao) : '<span class="text-muted">—</span>') + "</td>" +
+        '<td><span class="cart-sit ' + SIT[r.sit] + '"><i class="bi ' + SIT_ICON[r.sit] + '"></i> ' + esc(r.sit_label) + "</span></td></tr>";
+    }).join("");
+  }
+
+  function render() { renderChips(); renderMeses(); renderTabela(); }
+
+  function abrirDetalhe(pv) {
+    estado.pedido = pv;
+    renderTabela();
+    const alvo = $("cartDetalhe");
+    alvo.innerHTML = '<div class="text-muted small py-3"><i class="bi bi-hourglass-split"></i> Carregando o status completo do pedido ' + esc(pv) + "…</div>";
+    fetch("/consulta-pedido/busca-detalhe?pedido_venda=" + encodeURIComponent(pv))
+      .then((r) => r.text())
+      .then((html) => {
+        alvo.innerHTML = '<div class="d-flex justify-content-between align-items-center mb-2"><span class="text-muted small"><i class="bi bi-card-checklist"></i> Status completo do pedido ' + esc(pv) + '</span>' +
+          '<button type="button" class="btn btn-sm btn-outline-secondary" id="cartFechar"><i class="bi bi-x-lg"></i> Fechar</button></div>' + html;
+        alvo.scrollIntoView({ behavior: "smooth", block: "start" });
+      })
+      .catch(() => { alvo.innerHTML = '<div class="alert alert-danger">Não foi possível carregar o pedido agora. Tente de novo.</div>'; });
+  }
+
+  document.addEventListener("click", (e) => {
+    const chip = e.target.closest(".cart-chip");
+    if (chip) { estado.status = chip.dataset.status; render(); return; }
+    const mes = e.target.closest(".cart-mes");
+    if (mes) { estado.mes = mes.dataset.mes; render(); return; }
+    const tr = e.target.closest("#cartCorpo tr[data-pv]");
+    if (tr) { abrirDetalhe(tr.dataset.pv); return; }
+    if (e.target.closest("#cartFechar")) {
+      estado.pedido = null; renderTabela();
+      $("cartDetalhe").innerHTML = '<div class="text-center text-muted py-4 small"><i class="bi bi-hand-index"></i> Clique em um pedido da lista para ver o status completo (produção, expedição, entrega e datas).</div>';
+      return;
+    }
+    // "Copiar resumo" dentro do detalhe (mesmo comportamento da aba Consultar pedido)
+    const btn = e.target.closest(".js-copiar-resumo");
+    if (btn) {
+      const texto = btn.getAttribute("data-texto") || "";
+      const rotulo = btn.querySelector("span");
+      const feito = () => { if (!rotulo) return; const antes = rotulo.textContent; rotulo.textContent = "Copiado!"; setTimeout(() => { rotulo.textContent = antes; }, 1800); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(texto).then(feito, () => window.prompt("Copie o resumo:", texto));
+      else window.prompt("Copie o resumo:", texto);
+    }
+  });
+  $("cartBusca").addEventListener("input", (e) => { estado.busca = norm(e.target.value).trim(); render(); });
+  $("cartBase").addEventListener("change", (e) => { estado.base = e.target.value; estado.mes = "todos"; render(); });
+  $("cartLimpar").addEventListener("click", () => { estado.status = "aberto"; estado.mes = "todos"; estado.busca = ""; $("cartBusca").value = ""; render(); });
+
+  render();
+})();
+</script>
+{% endif %}
+{% endblock %}

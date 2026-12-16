@@ -16,7 +16,7 @@
         <th>Nome</th>
         <th>Usuário</th>
         <th>Papel</th>
-        <th>Setor</th>
+        <th>Setor / Vendedor</th>
         <th>Situação</th>
         <th></th>
       </tr>
@@ -27,7 +27,7 @@
         <td>{{ u.nome }}</td>
         <td>{{ u.username }}</td>
         <td><span class="badge bg-secondary">{{ ROLES_LABELS.get(u.role, u.role) }}</span></td>
-        <td>{{ u.setor or "—" }}</td>
+        <td>{% if u.role == "EXECUTIVO" %}{{ u.vendedor_vinculo or "— (sem vínculo)" }}{% else %}{{ u.setor or "—" }}{% endif %}</td>
         <td>
           {% if u.ativo %}
             <span class="badge bg-success">Ativo</span>

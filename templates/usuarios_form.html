@@ -62,6 +62,17 @@
           </select>
         </div>
 
+        <div class="col-md-6" id="campoVinculoWrap">
+          <label class="form-label small text-muted mb-1">Vendedor vinculado (só para Executivo de vendas)</label>
+          <input type="text" class="form-control" name="vendedor_vinculo" list="listaVendedores" autocomplete="off"
+            placeholder="Nome como aparece nos pedidos"
+            value="{{ form.get('vendedor_vinculo', usuario.vendedor_vinculo if usuario else '') or '' }}">
+          <datalist id="listaVendedores">
+            {% for v in (vendedores or []) %}<option value="{{ v }}">{% endfor %}
+          </datalist>
+          <div class="form-text">O executivo só enxerga os pedidos desse vendedor. Para mais de um nome (grafias diferentes), separe com ponto e vírgula.</div>
+        </div>
+
         {% if usuario %}
         <div class="col-12">
           <div class="form-check">
@@ -93,10 +104,12 @@
   (function () {
     const campoRole = document.getElementById("campoRole");
     const campoSetorWrap = document.getElementById("campoSetorWrap");
+    const campoVinculoWrap = document.getElementById("campoVinculoWrap");
     if (!campoRole || !campoSetorWrap) return;
 
     function atualizar() {
       campoSetorWrap.style.display = campoRole.value === "LIDER" ? "" : "none";
+      if (campoVinculoWrap) campoVinculoWrap.style.display = campoRole.value === "EXECUTIVO" ? "" : "none";
     }
     campoRole.addEventListener("change", atualizar);
     atualizar();

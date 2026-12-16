@@ -18,7 +18,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table, TableStyleInfo
-from sqlalchemy import and_, case, extract, false, func, inspect, not_, or_, text
+from sqlalchemy import and_, case, extract, false, func, inspect, not_, or_, text, true
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -1472,6 +1472,9 @@ def create_app():
     with app.app_context():
         os.makedirs(os.path.join(BASE_DIR, "instance"), exist_ok=True)
         db.create_all()
+        # ANTES das demais migrações: as seguintes abrem transação na sessão e o ALTER TABLE
+        # (conexão própria) bateria em "database is locked" no SQLite local.
+        _migrar_usuarios_vendedor_vinculo(app)
         _migrar_itens_pedido(app)
         _migrar_papel_listagem_fat(app)
         _migrar_producao_para_itens(app)
@@ -1930,6 +1933,20 @@ def _migrar_usuarios_role(app):
         conn.execute(text("UPDATE usuarios SET role = 'ADMIN' WHERE username = 'admin'"))
         conn.execute(text("UPDATE usuarios SET ativo = TRUE WHERE ativo IS NULL"))
     app.logger.info("Migração automática: usuários existentes receberam papel de acesso (role).")
+
+
+def _migrar_usuarios_vendedor_vinculo(app):
+    """Adiciona usuarios.vendedor_vinculo (papel EXECUTIVO, 16/12/2026) em bancos
+    criados antes do campo existir. Idempotente; não mexe em nenhum usuário."""
+    inspector = inspect(db.engine)
+    if "usuarios" not in inspector.get_table_names():
+        return
+    colunas = {c["name"] for c in inspector.get_columns("usuarios")}
+    if "vendedor_vinculo" in colunas:
+        return
+    with db.engine.begin() as conn:
+        conn.execute(text("ALTER TABLE usuarios ADD COLUMN vendedor_vinculo VARCHAR(300)"))
+    app.logger.info("Migração automática: usuarios.vendedor_vinculo criado (executivo de vendas).")
 
 
 def _migrar_estacoes_tabela(app):
@@ -5131,6 +5148,9 @@ def _pagina_inicial(usuario):
     bateria num 403 ali, então vai direto pro Dashboard de P&D."""
     if usuario.role == "PD":
         return url_for("pd_dashboard")
+    if usuario.role == "EXECUTIVO":
+        # Executivo de vendas (16/12/2026): vai direto pra própria carteira.
+        return url_for("consulta_carteira")
     if usuario.role == "COMERCIAL":
         # Perfil Comercial (pedido do Bruno, 09/10/2026): só enxerga Consulta
         # Pedido/Planejamento PCP — a Listagem Geral bateria num 403.
@@ -16673,7 +16693,7 @@ def _visao_pedido_consulta(pedidos, go, liberacao_pcp, hoje, agora):
     }
 
 
-def _buscar_pedidos_para_status(termo, limite=12):
+def _buscar_pedidos_para_status(termo, limite=12, chaves=None):
     """Pedido do Bruno (01/09/2026): canal único de busca no topo do Painel —
     "sou o PCP, comercial me cobrou de um pedido" — digita o nº do pedido de
     venda OU o cliente e recebe sugestões pra abrir o status completo
@@ -16690,6 +16710,8 @@ def _buscar_pedidos_para_status(termo, limite=12):
     termo = (termo or "").strip()
     if not termo:
         return []
+    if chaves is not None and not chaves:
+        return []  # executivo sem nenhum pedido: nunca cai na busca geral
     padrao = f"%{termo}%"
 
     candidatos = {}  # pedido_venda (trim) -> dict de exibição
@@ -16699,6 +16721,7 @@ def _buscar_pedidos_para_status(termo, limite=12):
             Pedido.pedido_venda.isnot(None),
             _pedido_venda_normalizado_sql(Pedido.pedido_venda) != "",
             or_(Pedido.pedido_venda.ilike(padrao), Pedido.cliente.ilike(padrao)),
+            (_pedido_venda_normalizado_sql(Pedido.pedido_venda).in_(list(chaves)) if chaves is not None else true()),
         )
         .order_by(Pedido.data_inclusao_pedido.desc().nullslast())
         .limit(limite * 3)
@@ -16719,6 +16742,7 @@ def _buscar_pedidos_para_status(termo, limite=12):
                 PedidoOperacao.pedido_venda.isnot(None),
                 _pedido_venda_normalizado_sql(PedidoOperacao.pedido_venda) != "",
                 or_(PedidoOperacao.pedido_venda.ilike(padrao), PedidoOperacao.cliente.ilike(padrao)),
+                (_pedido_venda_normalizado_sql(PedidoOperacao.pedido_venda).in_(list(chaves)) if chaves is not None else true()),
             )
             .order_by(PedidoOperacao.data_inclusao_pedido.desc().nullslast())
             .limit(limite * 3)
@@ -16746,6 +16770,163 @@ def _buscar_pedidos_para_status(termo, limite=12):
         return (4, cli)
 
     return sorted(candidatos.values(), key=_relevancia)[:limite]
+
+
+# ----------------------------------------------------------------------
+# Executivo de vendas / carteira (pedido do Bruno, 16/12/2026): o executivo
+# acessa Consulta Pedido SÓ com os pedidos dele — a carteira completa
+# (filtros por mês, etapa e situação) e, clicando num pedido, o status
+# completo na mesma tela. O vínculo é Usuario.vendedor_vinculo (nome do
+# vendedor como está na planilha/cadastro). A trava é no servidor: busca,
+# sugestões e detalhe só devolvem pedido que pertence a ele.
+# ----------------------------------------------------------------------
+def _norm_vendedor(valor):
+    """Nome de vendedor comparável: sem acento, maiúsculo, espaços únicos."""
+    t = unicodedata.normalize("NFKD", str(valor or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", t).strip().upper()
+
+
+def _nomes_vendedor_vinculo(texto):
+    """Conjunto normalizado dos nomes do vínculo (separados por ';' ou linha)."""
+    return {n for n in (_norm_vendedor(x) for x in re.split(r"[;\n]", texto or "")) if n}
+
+
+def _vendedores_cadastrados():
+    """{nome normalizado: nome como aparece (1ª grafia)} de Produção + Operação."""
+    nomes = {}
+    for col in (Pedido.vendedor, PedidoOperacao.vendedor):
+        for (v,) in db.session.query(col).filter(col.isnot(None)).distinct().all():
+            n = _norm_vendedor(v)
+            if n:
+                nomes.setdefault(n, v.strip())
+    return nomes
+
+
+def _pedidos_do_vendedor(nomes_norm):
+    """Pedidos de um vendedor (um ou mais nomes normalizados), unindo Gestão
+    Produção e Gestão Operação pelo nº do pedido de venda.
+    Devolve {chave_pedido_venda: {"pedidos": [Pedido...], "go": PedidoOperacao|None}}.
+    Regra de dono: o vendedor de Produção (1º preenchido) manda; sem ele, o da
+    Operação — assim um pedido nunca aparece pra dois executivos."""
+    if not nomes_norm:
+        return {}
+    candidatos = set()
+    for modelo in (Pedido, PedidoOperacao):
+        brutos = [
+            v for (v,) in db.session.query(modelo.vendedor).filter(modelo.vendedor.isnot(None)).distinct().all()
+            if _norm_vendedor(v) in nomes_norm
+        ]
+        if not brutos:
+            continue
+        for (pv,) in db.session.query(modelo.pedido_venda).filter(modelo.vendedor.in_(brutos), modelo.pedido_venda.isnot(None)).all():
+            chave = _normalizar_pedido_venda(pv)
+            if chave:
+                candidatos.add(chave)
+    if not candidatos:
+        return {}
+    chaves = sorted(candidatos)
+    grupos = {c: {"pedidos": [], "go": None} for c in chaves}
+    for i in range(0, len(chaves), 400):
+        parte = chaves[i:i + 400]
+        for p in (
+            Pedido.query.options(selectinload(Pedido.itens))
+            .filter(_pedido_venda_normalizado_sql(Pedido.pedido_venda).in_(parte))
+            .order_by(Pedido.id).all()
+        ):
+            grupos[_normalizar_pedido_venda(p.pedido_venda)]["pedidos"].append(p)
+        for g in (
+            PedidoOperacao.query.filter(_pedido_venda_normalizado_sql(PedidoOperacao.pedido_venda).in_(parte))
+            .order_by(PedidoOperacao.id).all()
+        ):
+            if grupos[_normalizar_pedido_venda(g.pedido_venda)]["go"] is None:
+                grupos[_normalizar_pedido_venda(g.pedido_venda)]["go"] = g
+    donos = {}
+    for chave, g in grupos.items():
+        dono = next((_norm_vendedor(p.vendedor) for p in g["pedidos"] if _norm_vendedor(p.vendedor)), "")
+        if not dono and g["go"] is not None:
+            dono = _norm_vendedor(g["go"].vendedor)
+        donos[chave] = dono
+    return {c: g for c, g in grupos.items() if donos[c] in nomes_norm}
+
+
+def _chaves_pedidos_do_executivo(usuario):
+    """Chaves (pedido_venda normalizado) que o EXECUTIVO pode ver; None pra
+    qualquer outro papel (sem restrição por vendedor)."""
+    if not usuario.is_authenticated or usuario.role != "EXECUTIVO":
+        return None
+    return set(_pedidos_do_vendedor(_nomes_vendedor_vinculo(usuario.vendedor_vinculo)).keys())
+
+
+_ETAPAS_CARTEIRA_ROTULOS = {1: "Pendente produção", 2: "Em produção", 3: "Inspeção / Expedição", 4: "Em transporte", 5: "Entregue"}
+
+
+def _carteira_linhas(grupos, hoje):
+    """Uma linha leve por pedido da carteira (JSON pro front filtrar na hora).
+    Etapa/datas vêm dos MESMOS sinais do "Acompanhamento do pedido"; o veredito
+    completo (projeção com frete etc.) fica no detalhe, aberto ao clicar."""
+    if not grupos:
+        return []
+    liberacoes = _liberacao_pcp_por_pedido_venda(list(grupos.keys()))
+    iso = lambda d: d.isoformat() if d else None
+    linhas = []
+    for chave, g in grupos.items():
+        pedidos, go = g["pedidos"], g["go"]
+        p0 = pedidos[0] if pedidos else None
+        itens = [i for p in pedidos for i in p.itens]
+        lib = liberacoes.get(chave, {})
+        entregue = (go.go_data_entregue_cliente or go.go_data_real_entrega) if go else None
+        expedido = go.go_data_pedido_expedido if go else None
+        efetiva = lib.get("efetiva") or (go.go_data_efetiva_liberacao_pcp if go else None)
+        previsao = lib.get("previsao") or (go.go_previsao_liberacao_pcp if go else None)
+        inicios = [i.inicio_producao for i in itens if i.inicio_producao]
+        inicio = min(inicios) if inicios else None
+        prazo = next((p.data_cliente for p in pedidos if p.data_cliente), None) or (
+            (go.go_data_solicitada_cliente_retira or go.go_data_solicitada_entrega) if go else None)
+        inclusao = (p0.data_inclusao_pedido if p0 else None) or (go.data_inclusao_pedido if go else None)
+        prod_final = bool(pedidos) and all(p.status_producao == "FINALIZADO" for p in pedidos)
+        if entregue:
+            etapa, data_etapa = 5, entregue
+        elif expedido:
+            etapa, data_etapa = 4, expedido
+        elif prod_final or efetiva:
+            etapa, data_etapa = 3, efetiva
+        elif inicio:
+            etapa, data_etapa = 2, inicio
+        else:
+            etapa, data_etapa = 1, inclusao
+        # situação resumida do prazo (o detalhe traz a projeção completa)
+        if etapa == 5:
+            if prazo and entregue > prazo:
+                sit, sit_label = "atrasado", f"Entregue com {(entregue - prazo).days} d de atraso"
+            else:
+                sit, sit_label = "ok", "Entregue no prazo" if prazo else "Entregue"
+        elif prazo and prazo < hoje:
+            sit, sit_label = "atrasado", f"Prazo vencido há {(hoje - prazo).days} d"
+        elif etapa <= 3 and prazo and previsao and previsao > prazo:
+            sit, sit_label = "risco", f"Previsão PCP {previsao.strftime('%d/%m')} após o prazo"
+        elif prazo and (prazo - hoje).days <= RISCO_FOLGA_ALERTA_DIAS:
+            sit, sit_label = "atencao", "Vence hoje" if prazo == hoje else f"Vence em {(prazo - hoje).days} d"
+        elif not prazo:
+            sit, sit_label = "sem", "Sem prazo"
+        else:
+            sit, sit_label = "ok", "No prazo"
+        valor = round(sum(p.valor_total for p in pedidos), 2) if pedidos else 0.0
+        if not valor and go and go.go_valor_pedido_operacao:
+            valor = float(go.go_valor_pedido_operacao)
+        linhas.append({
+            "pv": chave,
+            "cliente": (p0.cliente if p0 else (go.cliente if go else "")) or "",
+            "produto": (p0.descricao_resumo if p0 and p0.itens else "") or "",
+            "valor": valor,
+            "frete": ((p0.frete if p0 else (go.frete if go else None)) or ""),
+            "uf": ((p0.estado if p0 else (go.estado if go else None)) or ""),
+            "inclusao": iso(inclusao), "prazo": iso(prazo), "previsao": iso(previsao),
+            "etapa": etapa, "etapa_label": _ETAPAS_CARTEIRA_ROTULOS[etapa], "data_etapa": iso(data_etapa),
+            "sit": sit, "sit_label": sit_label,
+            "so_operacao": not pedidos,
+        })
+    linhas.sort(key=lambda r: (r["prazo"] or "9999-12-31", r["pv"]))
+    return linhas
 
 
 def _situacao_entrega_go(go, pedido=None):
@@ -25843,7 +26024,7 @@ def register_routes(app):
         resto do sistema, que é 100% server-rendered) pra ser injetado direto
         na página via fetch()."""
         termo = request.args.get("q", "")
-        sugestoes = _buscar_pedidos_para_status(termo)
+        sugestoes = _buscar_pedidos_para_status(termo, chaves=_chaves_pedidos_do_executivo(current_user))
         return render_template("_consulta_pedido_sugestoes.html", sugestoes=sugestoes, termo=termo.strip())
 
     @app.route("/consulta-pedido/busca-detalhe")
@@ -25855,6 +26036,11 @@ def register_routes(app):
         chave = _normalizar_pedido_venda(request.args.get("pedido_venda", ""))
         if not chave:
             return "", 204
+        # Executivo de vendas: só pedido da própria carteira (resposta igual à de
+        # "não encontrado", pra não revelar se o pedido existe).
+        chaves_exec = _chaves_pedidos_do_executivo(current_user)
+        if chaves_exec is not None and chave not in chaves_exec:
+            return render_template("_consulta_pedido_detalhe.html", nao_encontrado=True, pedido_venda=chave)
 
         # Pode haver mais de uma linha de Pedido com o mesmo nº de pedido de
         # venda (planilha antiga / pedido dividido) — a visão junta os itens
@@ -25929,6 +26115,34 @@ def register_routes(app):
             mes_valor=f"{ano}-{mes:02d}", mes_titulo=f"{MESES_PT_EXTENSO[mes - 1]} de {ano}",
             mes_anterior_valor=f"{ant[0]}-{ant[1]:02d}", mes_seguinte_valor=f"{seg[0]}-{seg[1]:02d}",
             mes_atual_valor=hoje.strftime("%Y-%m"),
+        )
+
+    @app.route("/consulta-pedido/carteira")
+    @login_required
+    def consulta_carteira():
+        """Carteira do executivo de vendas (pedido do Bruno, 16/12/2026): todos
+        os pedidos dele numa lista compacta com filtros (mês, etapa, situação,
+        busca); clicar num pedido abre o status completo na mesma tela (reusa
+        /consulta-pedido/busca-detalhe). EXECUTIVO vê só a própria; ADMIN/
+        Gestão/Comercial escolhem o vendedor (útil pra conferir o que o
+        executivo enxerga)."""
+        hoje = _agora_brt().date()
+        executivo = current_user.role == "EXECUTIVO"
+        vendedores, vendedor_sel, sem_vinculo = [], "", False
+        if executivo:
+            nomes = _nomes_vendedor_vinculo(current_user.vendedor_vinculo)
+            sem_vinculo = not nomes
+            titulo = current_user.nome
+        else:
+            cadastrados = _vendedores_cadastrados()
+            vendedores = sorted(cadastrados.values(), key=lambda s: _norm_vendedor(s))
+            vendedor_sel = (request.args.get("vendedor", "") or "").strip()
+            nomes = _nomes_vendedor_vinculo(vendedor_sel)
+            titulo = vendedor_sel
+        linhas = _carteira_linhas(_pedidos_do_vendedor(nomes), hoje)
+        return render_template(
+            "consulta_carteira.html", linhas=linhas, hoje=hoje.isoformat(), executivo=executivo,
+            vendedores=vendedores, vendedor_sel=vendedor_sel, sem_vinculo=sem_vinculo, titulo=titulo,
         )
 
     @app.route("/consulta-pedido")
@@ -29955,6 +30169,7 @@ def register_routes(app):
             senha = f.get("senha", "")
             role = f.get("role") or "PCP"
             setor = f.get("setor", "").strip() or None
+            vinculo = f.get("vendedor_vinculo", "").strip() or None
 
             if not nome or not username or not senha:
                 flash("Nome, usuário e senha são obrigatórios.", "danger")
@@ -29967,14 +30182,19 @@ def register_routes(app):
             if role not in ROLES:
                 role = "PCP"
 
-            novo = Usuario(nome=nome, username=username, role=role, setor=setor if role == "LIDER" else None)
+            if role == "EXECUTIVO" and not vinculo:
+                flash("Informe o vendedor vinculado ao executivo (nome como aparece nos pedidos).", "danger")
+                return render_template("usuarios_form.html", usuario=None, form=f, vendedores=_vendedores_cadastrados().values())
+
+            novo = Usuario(nome=nome, username=username, role=role, setor=setor if role == "LIDER" else None,
+                           vendedor_vinculo=vinculo if role == "EXECUTIVO" else None)
             novo.set_senha(senha)
             db.session.add(novo)
             db.session.commit()
             flash(f"Usuário {nome} criado com sucesso.", "success")
             return redirect(url_for("usuarios_lista"))
 
-        return render_template("usuarios_form.html", usuario=None, form={})
+        return render_template("usuarios_form.html", usuario=None, form={}, vendedores=_vendedores_cadastrados().values())
 
     @app.route("/usuarios/<int:usuario_id>/editar", methods=["GET", "POST"])
     @requer_role("ADMIN")
@@ -29990,6 +30210,7 @@ def register_routes(app):
             username = f.get("username", "").strip()
             role = f.get("role") or usuario.role
             setor = f.get("setor", "").strip() or None
+            vinculo = f.get("vendedor_vinculo", "").strip() or None
             senha = f.get("senha", "")
 
             if not nome or not username:
@@ -30008,6 +30229,10 @@ def register_routes(app):
             usuario.username = username
             usuario.role = role
             usuario.setor = setor if role == "LIDER" else None
+            if role == "EXECUTIVO" and not vinculo:
+                flash("Informe o vendedor vinculado ao executivo (nome como aparece nos pedidos).", "danger")
+                return render_template("usuarios_form.html", usuario=usuario, form=f, vendedores=_vendedores_cadastrados().values())
+            usuario.vendedor_vinculo = vinculo if role == "EXECUTIVO" else None
             usuario.ativo = bool(f.get("ativo"))
             if senha:
                 usuario.set_senha(senha)
@@ -30023,7 +30248,7 @@ def register_routes(app):
             flash(f"Usuário {usuario.nome} atualizado com sucesso.", "success")
             return redirect(url_for("usuarios_lista"))
 
-        return render_template("usuarios_form.html", usuario=usuario, form={})
+        return render_template("usuarios_form.html", usuario=usuario, form={}, vendedores=_vendedores_cadastrados().values())
 
     @app.route("/usuarios/<int:usuario_id>/desativar", methods=["POST"])
     @requer_role("ADMIN")

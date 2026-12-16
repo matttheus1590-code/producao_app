@@ -519,6 +519,11 @@ class Usuario(UserMixin, db.Model):
     role = db.Column(db.String(20), nullable=False, default="PCP")
     setor = db.Column(db.String(40), nullable=True)  # usado só quando role == "LIDER"
     ativo = db.Column(db.Boolean, nullable=False, default=True)
+    # Só para role == "EXECUTIVO" (executivo de vendas, 16/12/2026): nome(s) do
+    # vendedor como aparece em Pedido.vendedor / PedidoOperacao.vendedor —
+    # vários nomes separados por ";" (ex.: "JOÃO SILVA; JOAO S."). É o que
+    # limita a carteira dele aos próprios pedidos.
+    vendedor_vinculo = db.Column(db.String(300), nullable=True)
 
     def set_senha(self, senha):
         self.senha_hash = generate_password_hash(senha)

@@ -24,7 +24,7 @@
       </div>
 
       <nav class="app-sidebar-nav">
-        {% if current_user.role not in ('PD', 'COMERCIAL', 'COMERCIAL_GERAL') %}
+        {% if current_user.role not in ('PD', 'COMERCIAL', 'COMERCIAL_GERAL', 'EXECUTIVO') %}
         <a class="app-nav-link {% if request.endpoint == 'painel' %}active{% endif %}" href="{{ url_for('painel') }}">
           <span>🎛️ Painel</span>
         </a>
@@ -37,12 +37,12 @@
         {# Pedido do Bruno (09/10/2026): Consulta Pedido virou também "Planejamento PCP" (aba nova com a
            programação por semana) e é a ÚNICA tela do perfil Comercial. #}
         {% if current_user.role != 'PD' %}
-        <a class="app-nav-link {% if request.endpoint in ('consulta_pedido', 'consulta_planejamento_pcp') %}active{% endif %}" href="{{ url_for('consulta_pedido') }}">
-          <span>🔍 Consulta Pedido/Planejamento PCP</span>
+        <a class="app-nav-link {% if request.endpoint in ('consulta_pedido', 'consulta_planejamento_pcp', 'consulta_carteira') %}active{% endif %}" href="{{ url_for('consulta_carteira' if current_user.role == 'EXECUTIVO' else 'consulta_pedido') }}">
+          <span>{{ '🔍 Minha carteira / Consulta Pedido' if current_user.role == 'EXECUTIVO' else '🔍 Consulta Pedido/Planejamento PCP' }}</span>
         </a>
         {% endif %}
 
-        {% if current_user.role not in ('PD', 'COMERCIAL') %}
+        {% if current_user.role not in ('PD', 'COMERCIAL', 'EXECUTIVO') %}
         <div class="app-nav-section">📦 Gestão Operação</div>
         <a class="app-nav-link {% if request.endpoint == 'gestao_operacao_listagem_geral' %}active{% endif %}" href="{{ url_for('gestao_operacao_listagem_geral') }}">
           <span>📃 Operação 360</span>
@@ -59,7 +59,7 @@
 
         {% endif %}
 
-        {% if current_user.role != 'COMERCIAL' %}
+        {% if current_user.role not in ('COMERCIAL', 'EXECUTIVO') %}
         <div class="app-nav-section">🏭 Gestão Produção</div>
         {% if current_user.role != 'PD' %}
         {% if current_user.role != 'COMERCIAL_GERAL' %}

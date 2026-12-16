@@ -1,0 +1,13 @@
+{# Abas da área Consulta Pedido (pedido do Bruno, 16/12/2026: acrescentou "Minha carteira"
+   pro executivo de vendas). `aba_ativa`: carteira | consulta | planejamento. O EXECUTIVO só vê
+   Minha carteira + Consultar pedido (Planejamento PCP lista pedido de todos os vendedores). #}
+<ul class="nav nav-tabs mb-3">
+  {% if current_user.role == 'EXECUTIVO' %}
+  <li class="nav-item"><a class="nav-link {{ 'active' if aba_ativa == 'carteira' }}" href="{{ url_for('consulta_carteira') }}"><i class="bi bi-briefcase"></i> Minha carteira</a></li>
+  {% endif %}
+  <li class="nav-item"><a class="nav-link {{ 'active' if aba_ativa == 'consulta' }}" href="{{ url_for('consulta_pedido') }}"><i class="bi bi-search"></i> Consultar pedido</a></li>
+  {% if current_user.role != 'EXECUTIVO' %}
+  <li class="nav-item"><a class="nav-link {{ 'active' if aba_ativa == 'planejamento' }}" href="{{ url_for('consulta_planejamento_pcp') }}"><i class="bi bi-calendar3-week"></i> Planejamento PCP</a></li>
+  <li class="nav-item"><a class="nav-link {{ 'active' if aba_ativa == 'carteira' }}" href="{{ url_for('consulta_carteira') }}"><i class="bi bi-briefcase"></i> Carteira por executivo</a></li>
+  {% endif %}
+</ul>
