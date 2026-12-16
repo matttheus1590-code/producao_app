@@ -35,6 +35,9 @@
   .cart-sub { font-size: .72rem; color: #6c757d; font-weight: 400; line-height: 1.2; }
   .cart-filtros .form-select, .cart-filtros .form-control { font-size: .82rem; }
   .cart-filtros label { font-size: .68rem; text-transform: uppercase; letter-spacing: .02em; color: #6c757d; margin-bottom: 1px; display: block; }
+  .cart-filtros #menuMeses label { font-size: .85rem; text-transform: none; letter-spacing: 0; color: #212529; margin: 0; display: flex; }
+  .cart-filtros #menuMeses .cart-mes-linha:hover { background: #f1f3f5; border-radius: 4px; }
+  .cart-filtros #menuMeses .text-muted { font-size: .78rem; }
   mark.cart-hl { background: #fff3a3; padding: 0 1px; border-radius: 2px; }
 </style>
 
@@ -70,16 +73,15 @@
       <span class="input-group-text bg-white"><i class="bi bi-search"></i></span>
       <input type="text" class="form-control" id="cartBusca" placeholder="Pedido, cliente, proposta, pedido de compra do cliente, contrato, NF, produto…" autocomplete="off">
     </div>
-    <div class="d-flex align-items-center gap-1 ms-auto">
-      <label class="small text-muted mb-0" for="cartBase">Mês por</label>
-      <select class="form-select form-select-sm" id="cartBase" style="width:auto;">
-        <option value="prazo">Prazo do cliente</option>
-        <option value="previsao">Previsão de liberação PCP</option>
-        <option value="inclusao">Inclusão do pedido</option>
-      </select>
-    </div>
   </div>
-  <div class="cart-filtros d-flex flex-wrap align-items-end gap-2 mb-2">
+  <div class="cart-filtros d-flex flex-wrap align-items-end gap-2">
+    <div class="dropdown">
+      <label for="btnMeses">Mês de inclusão do pedido</label>
+      <button class="btn btn-sm btn-outline-secondary dropdown-toggle text-start" type="button" id="btnMeses" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" style="min-width: 210px; max-width: 280px;">
+        <i class="bi bi-calendar3"></i> <span id="btnMesesTxt">Todos os meses</span>
+      </button>
+      <div class="dropdown-menu p-2 shadow" id="menuMeses" style="min-width: 330px; max-height: 60vh; overflow-y: auto;"></div>
+    </div>
     <div><label for="fUf">Estado</label><select class="form-select form-select-sm" id="fUf" data-f="uf"></select></div>
     <div><label for="fCliente">Cliente</label><select class="form-select form-select-sm" id="fCliente" data-f="cliente" style="max-width:220px"></select></div>
     <div><label for="fFrete">Frete</label><select class="form-select form-select-sm" id="fFrete" data-f="frete"></select></div>
@@ -90,7 +92,6 @@
     <div><label for="fPrazoDe">Prazo de</label><input type="date" class="form-control form-control-sm" id="fPrazoDe" data-d="prazoDe"></div>
     <div><label for="fPrazoAte">até</label><input type="date" class="form-control form-control-sm" id="fPrazoAte" data-d="prazoAte"></div>
   </div>
-  <div id="cartMeses" class="d-flex flex-wrap gap-1"></div>
 </div></div>
 
 <div class="d-flex justify-content-between align-items-center mb-1">
@@ -129,7 +130,7 @@
   const SIT_ROT = { ok: "No prazo", atencao: "Vencendo em breve", risco: "Previsão após o prazo", atrasado: "Atrasado / vencido", sem: "Sem prazo" };
   const SIT_ORD = { atrasado: 0, risco: 1, atencao: 2, ok: 3, sem: 4 };
   const MESES = ["Jan","Fev","Mar","Abr","Mai","Jun","Jul","Ago","Set","Out","Nov","Dez"];
-  const estado = { status: "aberto", mes: "todos", base: "prazo", busca: "", pedido: null,
+  const estado = { status: "aberto", meses: [], busca: "", pedido: null,
     f: { uf: "", cliente: "", frete: "", tipo: "", sit: "" }, d: { inclDe: "", inclAte: "", prazoDe: "", prazoAte: "" }, ord: { col: "prazo", dir: 1 } };
 
   const $ = (id) => document.getElementById(id);
@@ -139,7 +140,8 @@
   const dAA = (iso) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(2, 4) : "—");
   const dCurta = (iso) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "—");
   const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  const mesDe = (r) => { const d = r[estado.base]; return d ? d.slice(0, 7) : "sem"; };
+  // Mês sempre pela DATA DE INCLUSÃO do pedido (pedido do Bruno, 16/12/2026): é o que dá o valor de cada mês.
+  const mesDe = (r) => (r.inclusao ? r.inclusao.slice(0, 7) : "sem");
   const mesRotulo = (k) => (k === "sem" ? "Sem data" : MESES[parseInt(k.slice(5, 7), 10) - 1] + "/" + k.slice(2, 4));
   const soma = (lista) => lista.reduce((a, r) => a + (r.valor || 0), 0);
 
@@ -156,7 +158,7 @@
     return r.etapa === parseInt(s.slice(1), 10);
   };
   const passaBusca = (r) => !estado.busca || estado.busca.split(/\s+/).every((p) => r._t.indexOf(p) >= 0);
-  const passaMes = (r) => estado.mes === "todos" || mesDe(r) === estado.mes;
+  const passaMes = (r) => estado.meses.length === 0 || estado.meses.indexOf(mesDe(r)) >= 0;
   const passaF = (r, k) => !estado.f[k] || (k === "sit" ? r.sit === estado.f[k] : (r[k] || "") === estado.f[k]);
   const passaData = (r) => {
     const d = estado.d;
@@ -210,12 +212,32 @@
     const base = filtra(["mes"]);
     const mapa = {};
     base.forEach((r) => { const k = mesDe(r); (mapa[k] = mapa[k] || []).push(r); });
-    const chaves = Object.keys(mapa).filter((k) => k !== "sem").sort();
-    if (mapa.sem) chaves.push("sem");
-    if (estado.mes !== "todos" && chaves.indexOf(estado.mes) < 0) estado.mes = "todos";
-    let h = '<button type="button" class="cart-mes' + (estado.mes === "todos" ? " ativo" : "") + '" data-mes="todos">Todos os meses <small>' + base.length + "</small></button>";
-    h += chaves.map((k) => '<button type="button" class="cart-mes' + (estado.mes === k ? " ativo" : "") + '" data-mes="' + k + '">' + mesRotulo(k) + " <small>" + mapa[k].length + " · " + brl(soma(mapa[k])) + "</small></button>").join("");
-    $("cartMeses").innerHTML = h;
+    estado.meses = estado.meses.filter((k) => mapa[k]);          // mês que sumiu com os outros filtros sai da seleção
+    const chaves = Object.keys(mapa).filter((k) => k !== "sem").sort().reverse();   // mais recente primeiro
+    const anos = [];
+    chaves.forEach((k) => { const a = k.slice(0, 4); if (anos.indexOf(a) < 0) anos.push(a); });
+    let h = '<div class="d-flex justify-content-between align-items-center px-1 mb-1"><strong class="small">Mês de inclusão</strong>' +
+      '<button type="button" class="btn btn-link btn-sm p-0" data-mes-acao="limpar">Todos os meses</button></div>';
+    anos.forEach((a) => {
+      const ks = chaves.filter((k) => k.slice(0, 4) === a);
+      const todosAno = ks.every((k) => estado.meses.indexOf(k) >= 0);
+      h += '<div class="d-flex justify-content-between align-items-center bg-light rounded px-2 py-1 mt-1"><label class="mb-0 fw-semibold small"><input type="checkbox" class="form-check-input me-1" data-mes-ano="' + a + '"' + (todosAno ? " checked" : "") + "> " + a + "</label>" +
+        '<span class="small text-muted">' + ks.reduce((n, k) => n + mapa[k].length, 0) + " · " + brl(ks.reduce((s, k) => s + soma(mapa[k]), 0)) + "</span></div>";
+      ks.forEach((k) => {
+        h += '<label class="d-flex justify-content-between align-items-center px-2 py-1 mb-0 cart-mes-linha" style="cursor:pointer"><span><input type="checkbox" class="form-check-input me-2" data-mes-k="' + k + '"' + (estado.meses.indexOf(k) >= 0 ? " checked" : "") + ">" + mesRotulo(k) + "</span>" +
+          '<span class="small text-muted">' + mapa[k].length + " · " + brl(soma(mapa[k])) + "</span></label>";
+      });
+    });
+    if (mapa.sem) {
+      h += '<label class="d-flex justify-content-between align-items-center px-2 py-1 mb-0 mt-1" style="cursor:pointer"><span><input type="checkbox" class="form-check-input me-2" data-mes-k="sem"' + (estado.meses.indexOf("sem") >= 0 ? " checked" : "") + ">Sem data de inclusão</span>" +
+        '<span class="small text-muted">' + mapa.sem.length + " · " + brl(soma(mapa.sem)) + "</span></label>";
+    }
+    if (!chaves.length && !mapa.sem) h += '<div class="text-muted small px-2 py-2">Nenhum mês com esses filtros.</div>';
+    $("menuMeses").innerHTML = h;
+    const n = estado.meses.length;
+    $("btnMesesTxt").textContent = n === 0 ? "Todos os meses" : (n <= 3 ? estado.meses.slice().sort().map(mesRotulo).join(", ") : n + " meses selecionados");
+    $("btnMeses").classList.toggle("btn-primary", n > 0);
+    $("btnMeses").classList.toggle("btn-outline-secondary", n === 0);
   }
 
   const chaveOrd = (r) => {
@@ -316,8 +338,8 @@
   document.addEventListener("click", (e) => {
     const chip = e.target.closest(".cart-chip");
     if (chip) { estado.status = chip.dataset.status; render(); return; }
-    const mes = e.target.closest(".cart-mes");
-    if (mes) { estado.mes = mes.dataset.mes; render(); return; }
+    const limpa = e.target.closest("[data-mes-acao=limpar]");
+    if (limpa) { estado.meses = []; render(); return; }
     const th = e.target.closest(".cart-tabela th.ord");
     if (th) { const c = th.dataset.ord; estado.ord = { col: c, dir: estado.ord.col === c ? -estado.ord.dir : 1 }; renderTabela(); return; }
     const tr = e.target.closest("#cartCorpo tr[data-pv]");
@@ -338,12 +360,25 @@
     }
   });
   $("cartBusca").addEventListener("input", (e) => { estado.busca = norm(e.target.value).trim(); render(); });
-  $("cartBase").addEventListener("change", (e) => { estado.base = e.target.value; estado.mes = "todos"; render(); });
+  // seleção de meses (menu suspenso com caixas de marcar; fica aberto enquanto o usuário marca)
+  $("menuMeses").addEventListener("change", (e) => {
+    const k = e.target.dataset.mesK, ano = e.target.dataset.mesAno;
+    if (k) {
+      const i = estado.meses.indexOf(k);
+      if (e.target.checked && i < 0) estado.meses.push(k);
+      if (!e.target.checked && i >= 0) estado.meses.splice(i, 1);
+    } else if (ano) {
+      const doAno = Array.from($("menuMeses").querySelectorAll("[data-mes-k]")).map((c) => c.dataset.mesK).filter((m) => m.slice(0, 4) === ano);
+      estado.meses = estado.meses.filter((m) => doAno.indexOf(m) < 0);
+      if (e.target.checked) estado.meses = estado.meses.concat(doAno);
+    }
+    render();
+  });
   document.querySelectorAll("select[data-f]").forEach((s) => s.addEventListener("change", () => { estado.f[s.dataset.f] = s.value; render(); }));
   document.querySelectorAll("input[data-d]").forEach((i) => i.addEventListener("change", () => { estado.d[i.dataset.d] = i.value; render(); }));
   $("cartCsv").addEventListener("click", exportarCsv);
   $("cartLimpar").addEventListener("click", () => {
-    estado.status = "aberto"; estado.mes = "todos"; estado.busca = ""; $("cartBusca").value = "";
+    estado.status = "aberto"; estado.meses = []; estado.busca = ""; $("cartBusca").value = "";
     estado.f = { uf: "", cliente: "", frete: "", tipo: "", sit: "" }; estado.d = { inclDe: "", inclAte: "", prazoDe: "", prazoAte: "" };
     document.querySelectorAll("input[data-d]").forEach((i) => { i.value = ""; });
     render();
