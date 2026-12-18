@@ -528,6 +528,10 @@ class Usuario(UserMixin, db.Model):
     # atividade no sistema. "Online" = atividade nos últimos minutos (ver app.py).
     ultimo_login = db.Column(db.DateTime, nullable=True)
     ultimo_acesso = db.Column(db.DateTime, nullable=True)
+    # True quando ultimo_acesso NÃO é um acesso medido e sim a última atividade encontrada no
+    # histórico antigo do sistema (alterações, apontamentos…), usada para quem já usava o app
+    # antes do registro de acesso existir. Vira False no primeiro acesso medido.
+    acesso_estimado = db.Column(db.Boolean, nullable=True)
 
     def set_senha(self, senha):
         self.senha_hash = generate_password_hash(senha)

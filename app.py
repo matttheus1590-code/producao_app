@@ -1511,6 +1511,7 @@ def create_app():
         # acima) — consolida os pedidos fragmentados em vários registros.
         _consolidar_pedidos_duplicados(app)
         _seed_inicial(app)
+        _preencher_acesso_historico(app)  # último acesso de quem já usava o app (18/12/2026)
         _importar_gestao_operacao(app)
         # Roda por último: depende de Pedido/ItemPedido já existirem com todas
         # as colunas migradas, e de _consolidar_pedidos_duplicados já ter
@@ -1952,6 +1953,7 @@ def _migrar_usuarios_vendedor_vinculo(app):
         ("vendedor_vinculo", "VARCHAR(300)"),
         ("ultimo_login", "TIMESTAMP"),    # último acesso dos usuários (18/12/2026)
         ("ultimo_acesso", "TIMESTAMP"),
+        ("acesso_estimado", "BOOLEAN"),
     ]
     faltam = [(n, tipo) for n, tipo in novas if n not in colunas]
     if not faltam:
@@ -1960,6 +1962,56 @@ def _migrar_usuarios_vendedor_vinculo(app):
         for nome, tipo in faltam:
             conn.execute(text(f"ALTER TABLE usuarios ADD COLUMN {nome} {tipo}"))
     app.logger.info("Migração automática: usuarios.%s criado(s).", ", ".join(n for n, _ in faltam))
+
+
+def _preencher_acesso_historico(app):
+    """Último acesso de quem já usava o sistema ANTES do registro de acesso existir (18/12/2026).
+    Não há log de login antigo, mas o sistema guarda quem fez cada alteração (histórico de
+    alterações dos pedidos, apontamentos, custos…). A hora mais recente que cada usuário aparece
+    ali vira o seu "último acesso" (marcado como estimado). Idempotente: só mexe em quem ainda não
+    teve acesso medido (acesso_estimado nulo/True) e só para frente no tempo. Nunca derruba o app."""
+    try:
+        evid = {"id": {}, "nome": {}}
+
+        def _junta(chave, valor, quando):
+            if valor is None or quando is None:
+                return
+            if isinstance(valor, str):
+                valor = valor.strip().lower()
+            if quando > evid[chave].get(valor, datetime.min):
+                evid[chave][valor] = quando
+
+        for uid, quando in db.session.query(HistoricoAlteracao.usuario_id, func.max(HistoricoAlteracao.criado_em)).group_by(HistoricoAlteracao.usuario_id):
+            _junta("id", uid, quando)
+        for nome, quando in db.session.query(HistoricoAlteracao.usuario_nome, func.max(HistoricoAlteracao.criado_em)).group_by(HistoricoAlteracao.usuario_nome):
+            _junta("nome", nome, quando)
+        for uid, quando in db.session.query(ApontamentoEvento.usuario_id, func.max(ApontamentoEvento.momento)).group_by(ApontamentoEvento.usuario_id):
+            _junta("id", uid, quando)
+        for nome, quando in db.session.query(ApontamentoEvento.usuario_nome, func.max(ApontamentoEvento.momento)).group_by(ApontamentoEvento.usuario_nome):
+            _junta("nome", nome, quando)
+        for modelo in (LeadTimeProducaoHistorico, MateriaPrimaHistorico, ParametroHoraHomemHistorico):
+            for nome, quando in db.session.query(modelo.usuario_nome, func.max(modelo.criado_em)).group_by(modelo.usuario_nome):
+                _junta("nome", nome, quando)
+
+        n = 0
+        for u in Usuario.query.filter(or_(Usuario.acesso_estimado.is_(None), Usuario.acesso_estimado.is_(True))).all():
+            candidatos = [evid["id"].get(u.id)]
+            for nome in (u.nome, u.username):
+                candidatos.append(evid["nome"].get((nome or "").strip().lower()))
+            candidatos = [c for c in candidatos if c is not None]
+            if not candidatos:
+                continue
+            quando_brt = max(candidatos) - timedelta(hours=3)  # o histórico grava em UTC
+            if u.ultimo_acesso is None or quando_brt > u.ultimo_acesso:
+                u.ultimo_acesso = quando_brt
+                u.acesso_estimado = True
+                n += 1
+        db.session.commit()
+        if n:
+            app.logger.info("Último acesso: %d usuário(s) preenchido(s) a partir do histórico de alterações.", n)
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+        app.logger.exception("Não foi possível preencher o último acesso a partir do histórico.")
 
 
 def _migrar_estacoes_tabela(app):
@@ -25981,10 +26033,10 @@ def _registrar_acesso_usuario(usuario_id, login=False):
     try:
         agora = _agora_brt()
         if not login:
-            atual = db.session.query(Usuario.ultimo_acesso).filter(Usuario.id == usuario_id).scalar()
-            if atual is not None and (agora - atual).total_seconds() < 60:
+            atual, estimado = db.session.query(Usuario.ultimo_acesso, Usuario.acesso_estimado).filter(Usuario.id == usuario_id).one()
+            if atual is not None and not estimado and (agora - atual).total_seconds() < 60:
                 return
-        valores = {"ultimo_acesso": agora}
+        valores = {"ultimo_acesso": agora, "acesso_estimado": False}
         if login:
             valores["ultimo_login"] = agora
         Usuario.query.filter(Usuario.id == usuario_id).update(valores, synchronize_session=False)
@@ -25999,7 +26051,7 @@ def _situacao_acesso(u, agora):
     if ult is None:
         return False, "nunca acessou"
     seg = max(0, int((agora - ult).total_seconds()))
-    if seg < ONLINE_MINUTOS * 60:
+    if seg < ONLINE_MINUTOS * 60 and not u.acesso_estimado:
         return True, "agora"
     if seg < 3600:
         return False, f"há {seg // 60} min"
