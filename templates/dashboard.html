@@ -815,7 +815,9 @@ document.addEventListener("click", function (ev) {
         </div>
       </div>
       <div class="modal-footer flex-wrap">
-        <button type="button" class="btn btn-outline-secondary me-auto" data-bs-dismiss="modal">Cancelar</button>
+        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancelar</button>
+        <button type="submit" class="btn btn-outline-danger me-auto d-none" id="baixaBtnDesfazer" formnovalidate
+                title="Tira a liberação efetiva dos itens: o pedido volta a ficar em aberto (deixa de ser verde)">↩️ Desfazer finalização</button>
         <button type="submit" class="btn btn-outline-success" title="Registra a baixa e guarda a autorização, sem imprimir agora">✅ Só dar baixa</button>
         <button type="button" class="btn btn-outline-primary" id="baixaBtnPdf">💾 Dar baixa e salvar PDF</button>
         <button type="button" class="btn btn-success" id="baixaBtnImprimir">🖨️ Dar baixa e imprimir</button>
@@ -911,6 +913,10 @@ document.addEventListener("click", function (ev) {
     if (!b) return;
     var id = b.getAttribute("data-pedido-id");
     form.action = "/pedidos/" + id + "/baixa";
+    var jaBaixado = !!b.getAttribute("data-lib-real");
+    var bd = document.getElementById("baixaBtnDesfazer");
+    bd.classList.toggle("d-none", !jaBaixado);
+    bd.setAttribute("formaction", "/pedidos/" + id + "/desfazer-baixa");
     document.getElementById("baixaPedidoNum").textContent = b.getAttribute("data-pedido-venda") || "";
     document.getElementById("baixaPedidoCliente").textContent = "· " + (b.getAttribute("data-cliente") || "");
     document.getElementById("baixaDataLiberacao").value = b.getAttribute("data-lib-real") || hojeISO();
@@ -954,6 +960,9 @@ document.addEventListener("click", function (ev) {
       })
       .catch(function() { if (janela) janela.close(); alert("Falha de conexão ao dar a baixa. Tente de novo."); botoes.forEach(function(x) { x.disabled = false; }); });
   }
+  document.getElementById("baixaBtnDesfazer").addEventListener("click", function(ev) {
+    if (!confirm("Desfazer a finalização deste pedido? Ele volta para em aberto (a liberação efetiva é apagada).")) ev.preventDefault();
+  });
   document.getElementById("baixaBtnImprimir").addEventListener("click", function() { baixarEAbrir("imprimir"); });
   document.getElementById("baixaBtnPdf").addEventListener("click", function() { baixarEAbrir("pdf"); });
 })();

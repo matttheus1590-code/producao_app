@@ -28666,6 +28666,38 @@ def register_routes(app):
         flash(msg, "success")
         return redirect(voltar)
 
+    @app.route("/pedidos/<int:pedido_id>/desfazer-baixa", methods=["POST"])
+    @requer_role("ADMIN", "PCP", "LIDER")
+    def desfazer_baixa_pedido(pedido_id):
+        """Desfaz a finalização (pedido do Bruno, 18/12/2026): quem dá baixa sem
+        querer precisa voltar o pedido a "em aberto". Limpa a Liberação real de
+        TODOS os itens (a linha deixa de ser verde e o pedido volta ao Painel
+        semanal como antes), com histórico de alteração. A autorização de
+        faturamento já guardada é mantida (serve se o pedido for finalizado de
+        novo). Não mexe em status de produção, estação nem em outras datas."""
+        pedido = db.session.get(Pedido, pedido_id)
+        voltar = request.form.get("voltar") or ""
+        if not (voltar.startswith("/") and not voltar.startswith("//") and "\\" not in voltar):
+            voltar = url_for("dashboard")
+        if pedido is None:
+            flash("Pedido não encontrado.", "danger")
+            return redirect(voltar)
+        n = 0
+        for item in pedido.itens:
+            if item.liberacao_real is None:
+                continue
+            antes = {c: getattr(item, c) for c in CAMPOS_HISTORICO_ITEM}
+            item.liberacao_real = None
+            depois = {c: getattr(item, c) for c in CAMPOS_HISTORICO_ITEM}
+            _registrar_alteracoes("item_pedido", item.id, pedido.id, antes, depois, CAMPOS_HISTORICO_ITEM)
+            n += 1
+        db.session.commit()
+        if n:
+            flash(f"Finalização desfeita: pedido {pedido.pedido_venda or pedido.id} voltou para em aberto ({n} item(ns)).", "success")
+        else:
+            flash(f"O pedido {pedido.pedido_venda or pedido.id} não estava finalizado.", "info")
+        return redirect(voltar)
+
     def _dados_autorizacao(pedido):
         return autfat.montar_dados(pedido, pedido.autorizacao_faturamento, _lib_efetiva_pedido(pedido))
 

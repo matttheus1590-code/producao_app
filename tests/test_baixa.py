@@ -139,3 +139,29 @@ def test_local_cidade_uf_e_pais():
     assert AF._local(NS(cidade="Belo Horizonte", estado="MG", pais="Brasil")) == "BELO HORIZONTE / MG"
     assert AF._local(NS(cidade="Houston", estado="TX", pais="EUA")) == "HOUSTON / TX · EUA"
     assert AF._local(NS(cidade=None, estado=None, pais="Brasil")) == "—"
+
+
+def test_desfazer_baixa_volta_o_pedido_para_em_aberto(app, pedido_id):
+    c = app.test_client()
+    entrar(c, "t_pcp")
+    c.post(f"/pedidos/{pedido_id}/baixa", data={"liberacao_real": "2026-12-18", "csrf_token": _token(c)})
+    with app.app_context():
+        assert all(i.liberacao_real for i in db.session.get(Pedido, pedido_id).itens)
+    r = c.post(f"/pedidos/{pedido_id}/desfazer-baixa", data={"csrf_token": _token(c), "voltar": "/?visao=painel"})
+    assert r.status_code == 302
+    with app.app_context():
+        itens = db.session.get(Pedido, pedido_id).itens
+        assert all(i.liberacao_real is None for i in itens)
+        assert db.session.get(Pedido, pedido_id).autorizacao_faturamento is not None  # autorização é mantida
+
+
+@pytest.mark.parametrize("usuario", ["t_gestao", "t_comercial"])
+def test_perfis_sem_permissao_nao_desfazem_baixa(app, pedido_id, usuario):
+    c = app.test_client()
+    entrar(c, "t_pcp")
+    c.post(f"/pedidos/{pedido_id}/baixa", data={"liberacao_real": "2026-12-18", "csrf_token": _token(c)})
+    c2 = app.test_client()
+    entrar(c2, usuario)
+    c2.post(f"/pedidos/{pedido_id}/desfazer-baixa", data={"csrf_token": _token(c2) or ""})
+    with app.app_context():
+        assert all(i.liberacao_real for i in db.session.get(Pedido, pedido_id).itens)
