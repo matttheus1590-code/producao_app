@@ -34,7 +34,7 @@ def test_lista_mostra_online_e_ultimo_acesso(app):
     assert "Último acesso" in html
     assert "Online agora" in html          # o próprio admin acabou de acessar
     assert "(há 3 h)" in html              # t_gestao
-    assert "nunca acessou" in html         # t_comercial nunca entrou
+    assert "sem registro ainda" in html    # t_comercial ainda não entrou
 
 
 def test_situacao_acesso(app):
@@ -48,3 +48,16 @@ def test_situacao_acesso(app):
     assert app_mod._situacao_acesso(u, agora) == (False, "há 2 dias")
     u.ultimo_acesso = None
     assert app_mod._situacao_acesso(u, agora) == (False, "nunca acessou")
+
+
+def test_acesso_com_senha_inicial_pendente_tambem_conta(app):
+    """Quem é redirecionado para trocar a senha (ou leva 403) também está usando o sistema."""
+    c = app.test_client()
+    entrar(c, "t_lider")
+    with app.app_context():
+        u = db.session.query(Usuario).filter_by(username="t_lider").one()
+        u.ultimo_acesso = None
+        db.session.commit()
+    c.get("/usuarios")  # LIDER não é ADMIN -> 403
+    with app.app_context():
+        assert db.session.query(Usuario).filter_by(username="t_lider").one().ultimo_acesso is not None

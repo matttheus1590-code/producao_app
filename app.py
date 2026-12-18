@@ -26038,14 +26038,19 @@ def register_routes(app):
         if not pode_acessar_endpoint(current_user, endpoint):
             abort(403)
 
-    @app.before_request
-    def _registrar_ultimo_acesso():
-        """Último acesso / "online" (pedido do Bruno, 18/12/2026): a cada tela aberta
-        por um usuário logado, guarda a hora da atividade (no máx. 1 gravação por minuto
-        por usuário, pra não pesar no banco)."""
-        if request.endpoint in (None, "static", "health") or not current_user.is_authenticated:
-            return
-        _registrar_acesso_usuario(current_user.id)
+    @app.after_request
+    def _registrar_ultimo_acesso(resposta):
+        """Último acesso / "online" (pedido do Bruno, 18/12/2026): a cada tela aberta por
+        um usuário logado, guarda a hora da atividade (no máx. 1 gravação por minuto por
+        usuário, pra não pesar no banco). É um after_request para contar também as
+        respostas que terminam em redirecionamento (ex.: troca de senha obrigatória) ou
+        em 403 — antes, quem caía nesses casos ficava como "nunca acessou"."""
+        try:
+            if request.endpoint not in (None, "static", "health") and current_user.is_authenticated:
+                _registrar_acesso_usuario(current_user.id)
+        except Exception:  # noqa: BLE001
+            pass
+        return resposta
 
     @app.route("/health")
     def health():
