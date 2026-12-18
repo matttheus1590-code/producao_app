@@ -1948,11 +1948,18 @@ def _migrar_usuarios_vendedor_vinculo(app):
     if "usuarios" not in inspector.get_table_names():
         return
     colunas = {c["name"] for c in inspector.get_columns("usuarios")}
-    if "vendedor_vinculo" in colunas:
+    novas = [
+        ("vendedor_vinculo", "VARCHAR(300)"),
+        ("ultimo_login", "TIMESTAMP"),    # último acesso dos usuários (18/12/2026)
+        ("ultimo_acesso", "TIMESTAMP"),
+    ]
+    faltam = [(n, tipo) for n, tipo in novas if n not in colunas]
+    if not faltam:
         return
     with db.engine.begin() as conn:
-        conn.execute(text("ALTER TABLE usuarios ADD COLUMN vendedor_vinculo VARCHAR(300)"))
-    app.logger.info("Migração automática: usuarios.vendedor_vinculo criado (executivo de vendas).")
+        for nome, tipo in faltam:
+            conn.execute(text(f"ALTER TABLE usuarios ADD COLUMN {nome} {tipo}"))
+    app.logger.info("Migração automática: usuarios.%s criado(s).", ", ".join(n for n, _ in faltam))
 
 
 def _migrar_estacoes_tabela(app):
@@ -25965,6 +25972,43 @@ def _registrar_revisao_materia_prima(mp, valor_anterior, valor_novo, motivo):
     )
 
 
+ONLINE_MINUTOS = 5  # sem atividade há mais que isso = "offline" (mostra só o último acesso)
+
+
+def _registrar_acesso_usuario(usuario_id, login=False):
+    """Grava Usuario.ultimo_acesso (e ultimo_login quando é o login). Nunca derruba a
+    requisição: qualquer erro é ignorado. Atividade só é regravada a cada 60 s."""
+    try:
+        agora = _agora_brt()
+        if not login:
+            atual = db.session.query(Usuario.ultimo_acesso).filter(Usuario.id == usuario_id).scalar()
+            if atual is not None and (agora - atual).total_seconds() < 60:
+                return
+        valores = {"ultimo_acesso": agora}
+        if login:
+            valores["ultimo_login"] = agora
+        Usuario.query.filter(Usuario.id == usuario_id).update(valores, synchronize_session=False)
+        db.session.commit()
+    except Exception:  # noqa: BLE001
+        db.session.rollback()
+
+
+def _situacao_acesso(u, agora):
+    """(online?, texto relativo) do último acesso de um usuário."""
+    ult = u.ultimo_acesso
+    if ult is None:
+        return False, "nunca acessou"
+    seg = max(0, int((agora - ult).total_seconds()))
+    if seg < ONLINE_MINUTOS * 60:
+        return True, "agora"
+    if seg < 3600:
+        return False, f"há {seg // 60} min"
+    if seg < 86400:
+        return False, f"há {seg // 3600} h"
+    dias = seg // 86400
+    return False, f"há {dias} dia" + ("" if dias == 1 else "s")
+
+
 def register_routes(app):
     @app.before_request
     def _logistica_sincronizacao_automatica():
@@ -25994,6 +26038,15 @@ def register_routes(app):
         if not pode_acessar_endpoint(current_user, endpoint):
             abort(403)
 
+    @app.before_request
+    def _registrar_ultimo_acesso():
+        """Último acesso / "online" (pedido do Bruno, 18/12/2026): a cada tela aberta
+        por um usuário logado, guarda a hora da atividade (no máx. 1 gravação por minuto
+        por usuário, pra não pesar no banco)."""
+        if request.endpoint in (None, "static", "health") or not current_user.is_authenticated:
+            return
+        _registrar_acesso_usuario(current_user.id)
+
     @app.route("/health")
     def health():
         """Resposta mínima (sem login, sem banco) usada só pra manter o site
@@ -26020,6 +26073,7 @@ def register_routes(app):
             if usuario and usuario.checar_senha(senha):
                 seguranca.limpar_falhas_login(username)
                 login_user(usuario)
+                _registrar_acesso_usuario(usuario.id, login=True)
                 # Bug do Roberto (19/10/2026): o login mandava pro ?next= (ex.:
                 # /painel) mesmo quando o papel dele não pode abrir aquela tela
                 # — dava 403 logo após entrar. Agora só segue o `next` se for um
@@ -30212,7 +30266,12 @@ def register_routes(app):
     @requer_role("ADMIN")
     def usuarios_lista():
         usuarios = Usuario.query.order_by(Usuario.nome).all()
-        return render_template("usuarios_lista.html", usuarios=usuarios)
+        agora = _agora_brt()
+        acesso = {u.id: _situacao_acesso(u, agora) for u in usuarios}
+        return render_template(
+            "usuarios_lista.html", usuarios=usuarios, acesso=acesso,
+            n_online=sum(1 for on, _ in acesso.values() if on), online_minutos=ONLINE_MINUTOS,
+        )
 
     @app.route("/usuarios/novo", methods=["GET", "POST"])
     @requer_role("ADMIN")

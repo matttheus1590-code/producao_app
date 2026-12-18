@@ -524,6 +524,10 @@ class Usuario(UserMixin, db.Model):
     # vários nomes separados por ";" (ex.: "JOÃO SILVA; JOAO S."). É o que
     # limita a carteira dele aos próprios pedidos.
     vendedor_vinculo = db.Column(db.String(300), nullable=True)
+    # Último acesso (18/12/2026): horário (Brasília, sem fuso) do último login e da última
+    # atividade no sistema. "Online" = atividade nos últimos minutos (ver app.py).
+    ultimo_login = db.Column(db.DateTime, nullable=True)
+    ultimo_acesso = db.Column(db.DateTime, nullable=True)
 
     def set_senha(self, senha):
         self.senha_hash = generate_password_hash(senha)
