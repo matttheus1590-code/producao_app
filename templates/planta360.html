@@ -189,7 +189,7 @@
   /* quadro de colaboradores (05/10/2026): painel lateral recolhível + avatares 3D */
   #p360Cena { flex-direction: row; }
   #p360Cena .p360-stage { min-width: 0; }
-  .p360-colab { width: 440px; flex: none; display: flex; flex-direction: column; min-height: 0; background: #fbfcfe; border-left: 1px solid #dbe3ee; font-size: .82rem; }
+  .p360-colab { width: 490px; flex: none; display: flex; flex-direction: column; min-height: 0; background: #fbfcfe; border-left: 1px solid #dbe3ee; font-size: .82rem; }
   .p360-colab[hidden], .p360-colab-tab[hidden], .p360-colab-tip[hidden], #p360ColabForm[hidden] { display: none; }
   .p360-colab-h { display: flex; align-items: center; gap: .5rem; padding: .55rem .7rem; border-bottom: 1px solid #e6ecf4; }
   .p360-colab-h h3 { margin: 0; font-size: .95rem; font-weight: 700; color: #16305c; flex: 1; }
@@ -201,13 +201,13 @@
   .cchip { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid #dbe3ee; background: #fff; border-radius: 999px; font-size: .68rem; font-weight: 600; color: #334155; padding: .1rem .5rem; cursor: pointer; }
   .cchip i, .cg-h i, .cdot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; } .cchip b { color: #1f5fbf; }
   .cchip.on { background: #1f5fbf; color: #fff; border-color: #1f5fbf; } .cchip.on b { color: #fff; }
-  #p360ColabLista { flex: 1; overflow: auto; padding: 0 .5rem .4rem; min-height: 0; column-count: 2; column-gap: .6rem; }
-  .cgrupo { break-inside: avoid; margin-top: .3rem; border-radius: 8px; transition: opacity .15s; } .cgrupo.apagado { opacity: .38; } .cgrupo.quente .cg-h { background: #eaf1ff; }
-  .cg-h { display: flex; align-items: center; gap: .4rem; padding: .15rem .35rem; border-radius: 6px; font-weight: 700; font-size: .72rem; letter-spacing: .03em; color: #16305c; cursor: pointer; }
+  #p360ColabLista { flex: 1; overflow: auto; padding: 0 .5rem .4rem; min-height: 0; column-count: 2; column-gap: 1rem; font-size: clamp(.76rem, 1.55vh, 1rem); }   /* a letra e o espaçamento crescem com a altura da tela, para o quadro ocupar o painel inteiro */
+  .cgrupo { break-inside: avoid; margin-top: .75em; padding-bottom: .2em; border-radius: 8px; transition: opacity .15s; } .cgrupo.apagado { opacity: .38; } .cgrupo.quente .cg-h { background: #eaf1ff; }
+  .cg-h { display: flex; align-items: center; gap: .45em; padding: .3em .4em; border-radius: 6px; font-weight: 700; font-size: .82em; letter-spacing: .03em; color: #16305c; cursor: pointer; }
   .cg-h span { flex: 1; } .cg-h b { background: #e2e8f0; border-radius: 999px; padding: 0 .45rem; font-size: .7rem; }
-  .cli { display: flex; align-items: center; gap: .4rem; padding: .12rem .3rem .12rem .45rem; font-size: .76rem; border-radius: 8px; cursor: pointer; color: #1e293b; }
+  .cli { display: flex; align-items: center; gap: .5em; padding: .3em .35em .3em .5em; font-size: 1em; border-radius: 8px; cursor: pointer; color: #1e293b; }
   .cli:hover, .cli.hov { background: #f1f5f9; } .cli.sel { background: #dbe8ff; box-shadow: inset 0 0 0 1.5px #1f5fbf; }
-  .cav { width: 19px; height: 19px; border-radius: 50%; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: .66rem; font-weight: 700; flex: none; }
+  .cav { width: 1.65em; height: 1.65em; border-radius: 50%; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: .7em; font-weight: 700; flex: none; }
   .cn { flex: 1; line-height: 1.15; } .cn em { font-style: normal; font-size: .62rem; font-weight: 700; color: #7a5b00; background: #fff1bf; border-radius: 999px; padding: 0 .35rem; margin-left: .2rem; }
   .cacoes { display: none; gap: .15rem; } .cli:hover .cacoes, .cli.sel .cacoes { display: inline-flex; }
   .cacoes button, .cconf button { border: 1px solid #dbe3ee; background: #fff; border-radius: 6px; font-size: .72rem; padding: 0 .35rem; }
