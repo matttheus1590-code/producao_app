@@ -12043,12 +12043,26 @@ def _planta_area_risco(blocos, unidade, escopo, linhas_extra=None, rotulo_valor=
     return r
 
 
+def _planta_semana_pcp_txt(rotulo):
+    """Semana do planejamento semanal PCP do item, curta, para a janela das estações da PLANTA 360°
+    (Bruno, 21/12/2026): "SEMANA 03 / DEZ / 2026" -> "Sem 03 · DEZ/26 (13/12 – 19/12)"."""
+    rot = (rotulo or "").strip()
+    if not rot:
+        return "Sem planejamento"
+    m = re.match(r"(?i)^\s*SEMANA\s*(\d+)\s*/\s*([A-ZÇÃ]{3,4})\w*\s*/\s*(\d{4})", rot)
+    if not m:
+        return rot
+    txt = f"Sem {int(m.group(1)):02d} · {m.group(2).upper()}/{m.group(3)[2:]}"
+    per = _periodo_semana_pcp(rot)
+    return f"{txt} ({per})" if per else txt
+
+
 def _planta_blocos_estacao(itens, hoje):
     """Pop-up das estações na PLANTA 360° (Bruno, 02/12/2026): TUDO o que está EM PRODUÇÃO e NA FILA, AGRUPADO POR PEDIDO —
     cada pedido vira uma faixa (PV, cliente, nº de itens, unidades, entrega ao cliente, pior risco) e embaixo os produtos dele,
     com quantidade, liberação prevista (PCP) e o risco de prazo de cada item.
-    `itens` = (status_producao, quantidade, descricao, liberacao_prevista, pv, cliente, data_cliente)."""
-    cols = [("Produto", 280), ("Qtd", 56, True), ("Liberação PCP", 116), ("Entrega cliente", 116)]
+    `itens` = (status_producao, quantidade, descricao, liberacao_prevista, pv, cliente, data_cliente, planejamento_semanal)."""
+    cols = [("Produto", 280), ("Qtd", 56, True), ("Semana PCP", 190), ("Liberação PCP", 116), ("Entrega cliente", 116)]
     blocos = []
     for titulo, filtro in (("Em produção", lambda st: st != "PENDENTE"), ("Na fila", lambda st: st == "PENDENTE")):
         sel = [i for i in itens if filtro(i[0])]
@@ -12057,7 +12071,7 @@ def _planta_blocos_estacao(itens, hoje):
             por_pv.setdefault(i[4] or "—", []).append(i)
         grupos_tmp = []
         for pv, its in por_pv.items():
-            linhas = [([i[2], _planta_qtd(i[1]), _planta_data(i[3]), _planta_data(i[6])], {**planta360.classe_prazo(i[3], i[6], hoje), "p": f"PV {pv}"}) for i in its]
+            linhas = [([i[2], _planta_qtd(i[1]), _planta_semana_pcp_txt(i[7] if len(i) > 7 else None), _planta_data(i[3]), _planta_data(i[6])], {**planta360.classe_prazo(i[3], i[6], hoje), "p": f"PV {pv}"}) for i in its]
             linhas.sort(key=lambda l: (_PLANTA_ORDEM_CLASSE.get(l[1]["r"], 9), -(l[1].get("d") or 0)))
             pior = linhas[0][1]
             ent = min((i[6] for i in its if i[6]), default=None)
@@ -12429,12 +12443,12 @@ def _planta360_dados(forcar=False):
         for est, n in (db.session.query(ItemPedido.estacao, func.count(ItemPedido.id))
                        .filter(regras_prazo.sql_item_atrasado_plano(ItemPedido, hoje)).group_by(ItemPedido.estacao).all()):
             atrasados_est[est or ""] = n
-        for est, st, q, desc, lp, pv, cli, dcli in (db.session.query(ItemPedido.estacao, ItemPedido.status_producao, ItemPedido.quantidade,
+        for est, st, q, desc, lp, pv, cli, dcli, sem in (db.session.query(ItemPedido.estacao, ItemPedido.status_producao, ItemPedido.quantidade,
                                                           ItemPedido.descricao_produto, ItemPedido.liberacao_prevista, Pedido.pedido_venda,
-                                                          Pedido.cliente, Pedido.data_cliente)
+                                                          Pedido.cliente, Pedido.data_cliente, ItemPedido.planejamento_semanal)
                                          .join(Pedido, ItemPedido.pedido_id == Pedido.id)
                                          .filter(ItemPedido.status_producao != "FINALIZADO").all()):
-            itens_est.setdefault(est or "", []).append((st, q, desc, lp, pv, cli, dcli))
+            itens_est.setdefault(est or "", []).append((st, q, desc, lp, pv, cli, dcli, sem))
     except Exception:
         current_app.logger.exception("Planta 360: falha ao ler estações")
         erro_est = True
