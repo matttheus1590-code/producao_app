@@ -189,25 +189,25 @@
   /* quadro de colaboradores (05/10/2026): painel lateral recolhível + avatares 3D */
   #p360Cena { flex-direction: row; }
   #p360Cena .p360-stage { min-width: 0; }
-  .p360-colab { width: 330px; flex: none; display: flex; flex-direction: column; min-height: 0; background: #fbfcfe; border-left: 1px solid #dbe3ee; font-size: .82rem; }
+  .p360-colab { width: 440px; flex: none; display: flex; flex-direction: column; min-height: 0; background: #fbfcfe; border-left: 1px solid #dbe3ee; font-size: .82rem; }
   .p360-colab[hidden], .p360-colab-tab[hidden], .p360-colab-tip[hidden], #p360ColabForm[hidden] { display: none; }
   .p360-colab-h { display: flex; align-items: center; gap: .5rem; padding: .55rem .7rem; border-bottom: 1px solid #e6ecf4; }
   .p360-colab-h h3 { margin: 0; font-size: .95rem; font-weight: 700; color: #16305c; flex: 1; }
   .p360-colab-h .tot { background: #1f5fbf; color: #fff; border-radius: 999px; padding: .05rem .55rem; font-weight: 700; font-size: .8rem; }
-  .p360-colab-h button { border: 0; background: none; color: #64748b; font-size: 1rem; line-height: 1; }
+  .p360-colab-h button { border: 1px solid #cbd5e1; background: #fff; color: #334155; font-size: .75rem; font-weight: 600; line-height: 1; border-radius: 8px; padding: .25rem .55rem; white-space: nowrap; }
   .p360-colab-busca { padding: .5rem .7rem .3rem; } .p360-colab-busca input { width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: .3rem .6rem; font-size: .82rem; }
   .p360-colab-acha { font-size: .7rem; color: #64748b; padding: 0 .75rem; min-height: .9rem; }
-  .cchips { display: flex; flex-wrap: wrap; gap: .25rem; padding: .2rem .7rem .5rem; }
+  .cchips { display: flex; flex-wrap: wrap; gap: .2rem; padding: .1rem .7rem .3rem; }
   .cchip { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid #dbe3ee; background: #fff; border-radius: 999px; font-size: .68rem; font-weight: 600; color: #334155; padding: .1rem .5rem; cursor: pointer; }
   .cchip i, .cg-h i, .cdot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: none; } .cchip b { color: #1f5fbf; }
   .cchip.on { background: #1f5fbf; color: #fff; border-color: #1f5fbf; } .cchip.on b { color: #fff; }
-  #p360ColabLista { flex: 1; overflow: auto; padding: 0 .5rem .5rem; min-height: 0; }
-  .cgrupo { margin-top: .35rem; border-radius: 8px; transition: opacity .15s; } .cgrupo.apagado { opacity: .38; } .cgrupo.quente .cg-h { background: #eaf1ff; }
-  .cg-h { display: flex; align-items: center; gap: .4rem; padding: .25rem .4rem; border-radius: 6px; font-weight: 700; font-size: .72rem; letter-spacing: .03em; color: #16305c; cursor: pointer; }
+  #p360ColabLista { flex: 1; overflow: auto; padding: 0 .5rem .4rem; min-height: 0; column-count: 2; column-gap: .6rem; }
+  .cgrupo { break-inside: avoid; margin-top: .3rem; border-radius: 8px; transition: opacity .15s; } .cgrupo.apagado { opacity: .38; } .cgrupo.quente .cg-h { background: #eaf1ff; }
+  .cg-h { display: flex; align-items: center; gap: .4rem; padding: .15rem .35rem; border-radius: 6px; font-weight: 700; font-size: .72rem; letter-spacing: .03em; color: #16305c; cursor: pointer; }
   .cg-h span { flex: 1; } .cg-h b { background: #e2e8f0; border-radius: 999px; padding: 0 .45rem; font-size: .7rem; }
-  .cli { display: flex; align-items: center; gap: .45rem; padding: .22rem .4rem .22rem .6rem; border-radius: 8px; cursor: pointer; color: #1e293b; }
+  .cli { display: flex; align-items: center; gap: .4rem; padding: .12rem .3rem .12rem .45rem; font-size: .76rem; border-radius: 8px; cursor: pointer; color: #1e293b; }
   .cli:hover, .cli.hov { background: #f1f5f9; } .cli.sel { background: #dbe8ff; box-shadow: inset 0 0 0 1.5px #1f5fbf; }
-  .cav { width: 22px; height: 22px; border-radius: 50%; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: .66rem; font-weight: 700; flex: none; }
+  .cav { width: 19px; height: 19px; border-radius: 50%; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: .66rem; font-weight: 700; flex: none; }
   .cn { flex: 1; line-height: 1.15; } .cn em { font-style: normal; font-size: .62rem; font-weight: 700; color: #7a5b00; background: #fff1bf; border-radius: 999px; padding: 0 .35rem; margin-left: .2rem; }
   .cacoes { display: none; gap: .15rem; } .cli:hover .cacoes, .cli.sel .cacoes { display: inline-flex; }
   .cacoes button, .cconf button { border: 1px solid #dbe3ee; background: #fff; border-radius: 6px; font-size: .72rem; padding: 0 .35rem; }
@@ -217,7 +217,7 @@
   #p360ColabForm[hidden] { display: none; }
   #p360ColabForm h4 { margin: 0; font-size: .85rem; color: #16305c; } #p360ColabForm input[type=text], #p360ColabForm select { width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; padding: .3rem .5rem; font-size: .82rem; }
   #p360ColabForm label.chk { display: flex; gap: .4rem; align-items: center; font-size: .8rem; } #cfErro { color: #b42318; font-size: .75rem; min-height: .9rem; }
-  .p360-colab-rod { border-top: 1px solid #e6ecf4; padding: .5rem .7rem; display: flex; gap: .4rem; flex-wrap: wrap; }
+  .p360-colab-rod { border-top: 1px solid #e6ecf4; padding: .4rem .7rem; display: flex; gap: .4rem; flex-wrap: wrap; }
   .p360-colab-rod button { font-size: .78rem; border-radius: 8px; padding: .25rem .6rem; border: 1px solid #1f5fbf; background: #1f5fbf; color: #fff; font-weight: 600; }
   .p360-colab-rod button.sec { background: #fff; color: #334155; border-color: #cbd5e1; } .p360-colab-rod button.perigo { background: #b42318; border-color: #b42318; color: #fff; }
   .p360-colab-tab { position: absolute; right: 12px; top: 12px; z-index: 6; border: 1px solid #b8c7e0; background: rgba(255,255,255,.95); border-radius: 999px; padding: .3rem .8rem; font-size: .8rem; font-weight: 700; color: #16305c; box-shadow: 0 4px 12px rgba(15,35,70,.18); }
@@ -225,7 +225,7 @@
   .p360-colab-tip { position: absolute; z-index: 6; pointer-events: none; min-width: 190px; max-width: 280px; background: rgba(255,255,255,.96); border: 1px solid #b8c7e0; border-radius: 10px; padding: .45rem .65rem; box-shadow: 0 8px 22px rgba(15,35,70,.22); font-size: .78rem; color: #334155; }
   .p360-colab-tip b { color: #16305c; font-size: .85rem; display: block; margin-bottom: .1rem; } .p360-colab-tip .cdot { margin-right: .35rem; } .p360-colab-tip .papel { margin-top: .15rem; font-weight: 600; } .p360-colab-tip .papel.lider { color: #7a5b00; }
   .p360-raiz.tv .p360-colab, .p360-raiz.tv .p360-colab-tab, .p360-raiz.tv #p360ColabToggle { display: none; }
-  @media (max-width: 991px) { #p360Cena { flex-direction: column; } .p360-colab { width: auto; border-left: 0; border-top: 1px solid #dbe3ee; max-height: 46vh; } }
+  @media (max-width: 991px) { #p360Cena { flex-direction: column; } #p360ColabLista { column-count: 1; } .p360-colab { width: auto; border-left: 0; border-top: 1px solid #dbe3ee; max-height: 46vh; } }
 </style>
 
 <div class="p360-raiz" id="p360Raiz">
@@ -275,7 +275,7 @@
       <div class="p360-dica">Arraste para girar · roda do mouse para zoom · passe o mouse numa área para ver os KPIs · clique para abrir a janela de detalhes e riscos</div>
     </div>
     <aside class="p360-colab" id="p360Colab" aria-label="Quadro de funcionários">
-      <div class="p360-colab-h"><h3>👷 Quadro de funcionários</h3><span class="tot" id="p360ColabTotal" title="Total geral">0</span><button type="button" id="p360ColabFechar" aria-label="Recolher painel" title="Recolher">✕</button></div>
+      <div class="p360-colab-h"><h3>👷 Quadro de funcionários</h3><span class="tot" id="p360ColabTotal" title="Total geral">0</span><button type="button" id="p360ColabFechar" aria-label="Recolher painel" title="Recolher o quadro de funcionários">Recolher ▸</button></div>
       <div class="p360-colab-busca"><input type="search" id="p360ColabQ" placeholder="🔎 Buscar por nome ou área..." autocomplete="off" aria-label="Buscar colaborador por nome ou área"></div>
       <div class="p360-colab-acha" id="p360ColabAcha"></div>
       <div class="cchips" id="p360ColabChips"></div>
