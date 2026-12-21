@@ -20755,7 +20755,72 @@ def _dividir_grupos_pedido(grupos, maximo=3):
     return divididos
 
 
-def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo_por_grupo, materiais_por_item):
+def _fmt_valor_venda(valor):
+    """"153.384,60" (sem "R$") — usado nas colunas de venda dos PDFs de estação."""
+    return "{:,.2f}".format(valor or 0).replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _totais_venda_pedidos(itens):
+    """Total de venda de cada pedido dos `itens` (pedido do Bruno,
+    05/10/2026: "valor de venda de cada item, pedido total e de toda
+    estação") — soma de TODOS os itens do pedido (inclusive os de outras
+    estações), MESMA conta de `Pedido.valor_total` (soma de
+    round(qtd * custo_unitario, 2)), mas numa consulta só por lote de
+    pedidos, sem carregar os itens um a um (evita N+1 no PDF)."""
+    ids = sorted({i.pedido_id for i in itens if i.pedido_id is not None})
+    totais = {}
+    for k in range(0, len(ids), 500):
+        lote = ids[k:k + 500]
+        for pid, qtd, custo in db.session.query(
+            ItemPedido.pedido_id, ItemPedido.quantidade, ItemPedido.custo_unitario
+        ).filter(ItemPedido.pedido_id.in_(lote)).all():
+            totais[pid] = totais.get(pid, 0.0) + round((qtd or 0) * (custo or 0), 2)
+    return {pid: round(v, 2) for pid, v in totais.items()}
+
+
+def _soma_venda_itens(itens):
+    return round(sum(i.valor_total for i in itens), 2)
+
+
+def _linha_total_venda(titulo, valor, largura, escala=1.0, fonte=11):
+    """Barra de total de venda (verde claro) — título à esquerda, valor em
+    R$ à direita — usada no fim de cada bloco e de cada estação."""
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    base = getSampleStyleSheet()["Normal"]
+    f = fonte * escala
+    est_e = ParagraphStyle("tv_e", parent=base, fontName="Helvetica-Bold", fontSize=f, leading=f * 1.2, textColor=colors.HexColor("#0f5132"))
+    est_d = ParagraphStyle("tv_d", parent=est_e, alignment=2)
+    t = Table([[Paragraph(titulo, est_e), Paragraph("R$\u00a0" + _fmt_valor_venda(valor), est_d)]], colWidths=[largura * 0.66, largura * 0.34])
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#d9f0e1")),
+        ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#198754")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("TOPPADDING", (0, 0), (-1, -1), 3 * escala + 1),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3 * escala + 1),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    return t
+
+
+def _fonte_que_cabe(texto, largura_pt, maxima, fonte="Helvetica-Bold"):
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+    f = maxima
+    while f > 5 and stringWidth(texto, fonte, f) > largura_pt:
+        f -= 0.5
+    return f
+
+
+NOTA_VENDA_PDF = (
+    "Valores de venda = quantidade x custo unitário do pedido. “Total pedido” soma TODOS os itens do pedido "
+    "(inclusive de outras estações); os totais de bloco e de estação somam apenas os itens listados neste relatório."
+)
+
+
+def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo_por_grupo, materiais_por_item, incluir_valores=False, totais_pedido=None):
     """Relatório PDF de UMA estação (pedido do Bruno, 11/09/2026, revisado
     17/09/2026 — "deixe mais intuitivo e visual... AGRUPE SEPARADAMENTE o que
     está em produção e o que está pendente, de forma totalmente visual e
@@ -20884,6 +20949,9 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
     # (_ESPELHO_LOGO_PATH); segue existindo mesmo sem o logo (arquivo
     # ausente não pode quebrar a geração do relatório).
     detalhe_txt = "com matéria-prima principal" if incluir_mp else "somente status (sem matéria-prima)"
+    if incluir_valores:
+        detalhe_txt += " · com valor de venda"
+    totais_pedido = totais_pedido or {}
     bloco_titulo = [
         Paragraph(f"{rotulo} — Relatório de Produção", ParagraphStyle("titulo_rel", parent=estilos["Title"], fontSize=18 * S, leading=22 * S, spaceAfter=6 * S)),
         Paragraph(
@@ -20927,6 +20995,14 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
         _kpi(em_producao, "Em produção"),
         _kpi(criticos, "Críticos (atrasados)"),
     ]
+    if incluir_valores:
+        venda_total_txt = "R$\u00a0" + _fmt_valor_venda(_soma_venda_itens(itens))
+        largura_kpi_pt = (landscape(A4)[0] - 20 * mm) / 6 - 14
+        f_val = _fonte_que_cabe(venda_total_txt, largura_kpi_pt, 26 * S)
+        kpis.append([
+            Paragraph(venda_total_txt, ParagraphStyle("kpi_valor_v", parent=estilos["Normal"], fontSize=f_val, leading=f_val * 1.15, fontName="Helvetica-Bold", alignment=1, textColor=colors.HexColor("#0f5132"))),
+            Paragraph("Venda total (itens listados)", ParagraphStyle("kpi_rotulo_v", parent=estilos["Normal"], fontSize=11 * S_peq, leading=13 * S_peq, fontName="Helvetica-Bold", alignment=1)),
+        ])
     # Faixa de cor no topo de cada KPI (mesma linguagem visual das faixas de
     # grupo abaixo) — pinta rapidamente o que é "fila" (cinza), "em
     # produção" (azul) e "crítico" (vermelho, só quando > 0), sem precisar
@@ -20935,6 +21011,8 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
         colors.HexColor("#8fa8cc"), colors.HexColor("#8fa8cc"), COR_GRUPO_PENDENTE, COR_GRUPO_EM_PRODUCAO,
         colors.HexColor("#dc3545") if criticos else colors.HexColor("#dee2e6"),
     ]
+    if incluir_valores:
+        cores_topo_kpi.append(colors.HexColor("#198754"))
     largura_kpi = (landscape(A4)[0] - 20 * mm) / len(kpis)
     tabela_kpis = Table([[k[0] for k in kpis], [k[1] for k in kpis]], colWidths=[largura_kpi] * len(kpis))
     estilo_kpis = [
@@ -21050,13 +21128,18 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
         status das estações, sem a matéria prima") — mesmas 10 colunas
         originais do relatório antes da 3ª rodada."""
         cabecalho = ["", "Pedido", "Cliente", "Produto", "Qtd"]
+        if incluir_valores:
+            cabecalho += ["Venda item<br/>(R$)", "Total pedido<br/>(R$)"]
         if incluir_mp:
             cabecalho.append('Matéria-prima<br/><font size="6.2">(unitário/lote)</font>')
         cabecalho += ["Incluído", "Solicitado", "Previsto", "Início OP", "Situação prazo"]
+        estilo_valor_cab = ParagraphStyle("valor_cab", parent=estilo_cabecalho_tabela, alignment=2)
         dados_tabela = [[
-            (Paragraph(c, estilo_destaque_cabecalho if c in ("Pedido", "Cliente", "Produto", "Qtd") else estilo_cabecalho_tabela) if c else "")
+            (Paragraph(c, estilo_destaque_cabecalho if c in ("Pedido", "Cliente", "Produto", "Qtd") else (estilo_valor_cab if "(R$)" in c else estilo_cabecalho_tabela)) if c else "")
             for c in cabecalho
         ]]
+        estilo_valor_item = ParagraphStyle("valor_item", parent=estilo_celula, fontName="Helvetica", fontSize=9.5 * S_peq, leading=11.5 * S_peq, alignment=2)
+        estilo_valor_pedido = ParagraphStyle("valor_pedido", parent=estilo_valor_item, fontName="Helvetica-Bold", textColor=colors.HexColor("#0f5132"))
         cores_linhas = [COR_CABECALHO_BG]
         spans_pedido = []  # (linha_inicio, linha_fim) 1-based (linha 0 = cabeçalho)
         divisores_grupo = []  # linha da ÚLTIMA linha de cada grupo (exceto a última da tabela)
@@ -21093,6 +21176,13 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
                     Paragraph(item.descricao_produto or "—", estilo_destaque),
                     Paragraph(str(qtd_txt), estilo_destaque),
                 ]
+                if incluir_valores:
+                    linha_tabela.append(Paragraph(_fmt_valor_venda(item.valor_total), estilo_valor_item))
+                    if indice_no_grupo == 0:
+                        total_ped = totais_pedido.get(item.pedido_id)
+                        linha_tabela.append(Paragraph(_fmt_valor_venda(total_ped if total_ped is not None else 0), estilo_valor_pedido))
+                    else:
+                        linha_tabela.append("")
                 if incluir_mp:
                     linha_tabela.append(_celula_materia_item(item))
                 linha_tabela += [
@@ -21115,8 +21205,12 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
         # resto vai pras 4 colunas grandes (Pedido/Cliente/Produto/Qtd).
         if incluir_mp:
             ws = [6, 22, 38, 46, 16, 38, 21, 21, 21, 21, 27]
+            if incluir_valores:
+                ws = [6, 20, 27, 36, 13, 24, 26, 28, 20, 20, 20, 20, 24]
         else:
             ws = [6, 24, 55, 64, 17, 21, 21, 21, 21, 27]
+            if incluir_valores:
+                ws = [6, 22, 40, 46, 14, 24, 26, 20, 20, 20, 20, 25]
         larguras_mm = [w / sum(ws) * largura_disponivel for w in ws]
 
         tabela = Table(dados_tabela, colWidths=larguras_mm, repeatRows=1)
@@ -21136,6 +21230,8 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
         for linha_inicio, linha_fim in spans_pedido:
             estilo_tabela.append(("SPAN", (1, linha_inicio), (1, linha_fim)))
             estilo_tabela.append(("SPAN", (2, linha_inicio), (2, linha_fim)))
+            if incluir_valores:
+                estilo_tabela.append(("SPAN", (6, linha_inicio), (6, linha_fim)))
         # Linha divisória um pouco mais forte entre pedidos diferentes, pra
         # reforçar visualmente onde um grupo termina e o outro começa.
         ultima_linha = len(dados_tabela) - 1
@@ -21284,6 +21380,9 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
             elementos.append(_faixa_grupo(f"{titulo} — {len(itens_grupo)} ITEM(NS)", cor_fundo))
             if itens_grupo:
                 elementos.append(_tabela_itens(itens_grupo))
+                if incluir_valores:
+                    elementos.append(Spacer(1, 1.5 * mm * S))
+                    elementos.append(_linha_total_venda(f"TOTAL DE VENDA — {titulo} ({len(itens_grupo)} item(ns))", _soma_venda_itens(itens_grupo), largura_disponivel, S))
                 if incluir_mp:
                     elementos.append(Spacer(1, 2 * mm * S))
                     elementos.extend(_secao_materia_prima_bloco(itens_grupo, titulo))
@@ -21291,6 +21390,12 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
                 elementos.append(Spacer(1, 2 * mm * S))
                 elementos.append(Paragraph("Nenhum item nesta situação no momento.", estilos["Normal"]))
             elementos.append(Spacer(1, 7 * mm * S))
+
+        if incluir_valores and itens:
+            elementos.append(_linha_total_venda(f"TOTAL DE VENDA DA ESTAÇÃO — {rotulo} (EM PRODUÇÃO + PENDENTE)", _soma_venda_itens(itens), largura_disponivel, S, fonte=13))
+            elementos.append(Spacer(1, 2 * mm * S))
+            elementos.append(Paragraph(NOTA_VENDA_PDF, ParagraphStyle("nota_venda", parent=estilo_celula, fontName="Helvetica-Oblique", textColor=colors.HexColor("#495057"))))
+            elementos.append(Spacer(1, 4 * mm * S))
 
         # Total combinado (Pendente + Em produção) — pedido do Bruno
         # (24/09/2026) pediu o total "dentro do pendente e andamento", o que
@@ -21328,6 +21433,11 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
         elementos.append(_faixa_grupo(f"{titulo_unico} — {len(itens)} ITEM(NS)", cor_unica))
         if itens:
             elementos.append(_tabela_itens(itens))
+            if incluir_valores:
+                elementos.append(Spacer(1, 1.5 * mm * S))
+                elementos.append(_linha_total_venda(f"TOTAL DE VENDA DA ESTAÇÃO — {rotulo} ({titulo_unico})", _soma_venda_itens(itens), largura_disponivel, S, fonte=13))
+                elementos.append(Spacer(1, 2 * mm * S))
+                elementos.append(Paragraph(NOTA_VENDA_PDF, ParagraphStyle("nota_venda", parent=estilo_celula, fontName="Helvetica-Oblique", textColor=colors.HexColor("#495057"))))
             if incluir_mp:
                 elementos.append(Spacer(1, 2 * mm * S))
                 elementos.extend(_secao_materia_prima_bloco(itens, titulo_unico))
@@ -21340,7 +21450,7 @@ def _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, escala, maximo
     return buffer.getvalue(), doc.page
 
 
-def _gerar_pdf_estacao(estacao, itens, status_filtro, incluir_mp=True):
+def _gerar_pdf_estacao(estacao, itens, status_filtro, incluir_mp=True, incluir_valores=False):
     """Relatório PDF de UMA estação, SEMPRE tentando caber em UMA folha só
     (pedido do Bruno, 08/10/2026: "quero que todo o relatório fique em uma
     única folha, nem que reduza o espaçamento das linhas e um pouco o
@@ -21354,10 +21464,12 @@ def _gerar_pdf_estacao(estacao, itens, status_filtro, incluir_mp=True):
     escala couber (muitos itens), cai no formato de antes: letra grande,
     várias folhas, pedidos grandes quebrados em blocos de 3 linhas."""
     materiais_por_item = {item.id: _materiais_item_pedido(item) for item in itens} if incluir_mp else {}
+    totais_pedido = _totais_venda_pedidos(itens) if incluir_valores else {}
     def _tenta(escala):
         try:
             dados, paginas = _pdf_estacao_bytes(
                 estacao, itens, status_filtro, incluir_mp, escala, 999, materiais_por_item,
+                incluir_valores, totais_pedido,
             )
         except Exception:  # ex.: bloco alto demais pra folha nessa escala
             return None
@@ -21382,9 +21494,11 @@ def _gerar_pdf_estacao(estacao, itens, status_filtro, incluir_mp=True):
     if escolhido is None:
         # Nem na menor escala cabe numa folha (itens demais): formato de
         # antes — letra grande, várias folhas, pedidos grandes em blocos.
-        escolhido, _ = _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, 1.0, 3, materiais_por_item)
+        escolhido, _ = _pdf_estacao_bytes(estacao, itens, status_filtro, incluir_mp, 1.0, 3, materiais_por_item, incluir_valores, totais_pedido)
     resposta = Response(escolhido, mimetype="application/pdf")
     sufixo_mp = "com_mp" if incluir_mp else "somente_status"
+    if incluir_valores:
+        sufixo_mp += "_com_valores"
     nome_arquivo = f"estacao_{estacao.nome}_{status_filtro}_{sufixo_mp}_{date.today().isoformat()}.pdf"
     resposta.headers["Content-Disposition"] = f"attachment; filename={nome_arquivo}"
     return resposta
@@ -21402,7 +21516,7 @@ def _gerar_pdf_estacao(estacao, itens, status_filtro, incluir_mp=True):
 # estação vira sua própria seção, na mesma ordem de agrupamento por processo
 # que a tela /estacoes já usa (ver ESTACOES_GRUPOS_MONITORAMENTO).
 # ----------------------------------------------------------------------
-def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=False):
+def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=False, incluir_valores=False):
     """`estacoes_com_itens` é uma lista de tuplas (Estacao, [ItemPedido...]),
     já filtrada pelo `status_filtro` escolhido (mesma _itens_relatorio_estacao
     do relatório de uma estação só, pra nunca divergir do que a tela mostra).
@@ -21500,6 +21614,8 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
     largura_disponivel = A4[0] - doc.leftMargin - doc.rightMargin
 
     detalhe_txt = "com matéria-prima principal" if incluir_mp else "somente status (sem matéria-prima)"
+    if incluir_valores:
+        detalhe_txt += " · com valor de venda"
     rotulos_selecionados = [rotulo_estacao(e.nome) for e, _ in estacoes_com_itens]
     elementos = [
         Paragraph("Relatório de Estações Selecionadas", estilos["Title"]),
@@ -21526,6 +21642,7 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
     # `incluir_mp` (senão fica vazio — sem trabalho extra quando a pessoa
     # pediu "só o status").
     materiais_por_item = {item.id: _materiais_item_pedido(item) for item in todos_itens} if incluir_mp else {}
+    totais_pedido = _totais_venda_pedidos(todos_itens) if incluir_valores else {}
     total_itens = len(todos_itens)
     total_pecas = sum(item.quantidade or 0 for item in todos_itens)
     total_pecas_txt = int(total_pecas) if total_pecas == int(total_pecas) else total_pecas
@@ -21549,6 +21666,15 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
         COR_GRUPO_PENDENTE, COR_GRUPO_EM_PRODUCAO,
         colors.HexColor("#dc3545") if criticos else colors.HexColor("#dee2e6"),
     ]
+    if incluir_valores:
+        venda_total_txt = "R$\u00a0" + _fmt_valor_venda(_soma_venda_itens(todos_itens))
+        largura_kpi_pt = largura_disponivel / 7 - 14
+        f_val = _fonte_que_cabe(venda_total_txt, largura_kpi_pt, 22)
+        kpis.append([
+            Paragraph(venda_total_txt, ParagraphStyle("kpi_valor_v", parent=estilos["Normal"], fontSize=f_val, leading=f_val * 1.15, fontName="Helvetica-Bold", alignment=1, textColor=colors.HexColor("#0f5132"))),
+            Paragraph("Venda total", ParagraphStyle("kpi_rotulo_v", parent=estilos["Normal"], fontSize=9, leading=11, fontName="Helvetica-Bold", alignment=1)),
+        ])
+        cores_topo_kpi.append(colors.HexColor("#198754"))
     largura_kpi = largura_disponivel / len(kpis)
     tabela_kpis = Table([[k[0] for k in kpis], [k[1] for k in kpis]], colWidths=[largura_kpi] * len(kpis))
     estilo_kpis = [
@@ -21709,16 +21835,30 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
         [18, 40, 67, 77, 30, 80, 46, 46, 46, 46, 54] if incluir_mp
         else [14, 40, 90, 105, 32, 48, 48, 48, 48, 54]  # 08/10/2026: mais largura pras 4 colunas grandes
     )
+    if incluir_valores:
+        # Coluna "Venda item" nova depois de Qtd; o total do pedido fica na
+        # própria célula do Pedido (embaixo do nº), então a coluna Pedido
+        # ganha largura. Sai de Cliente/Produto/Matéria-prima — datas e
+        # Situação prazo mantêm a largura mínima de sempre.
+        pesos = (
+            [16, 51, 58, 72, 32, 53, 52, 44, 44, 44, 44, 41] if incluir_mp
+            else [14, 50, 72, 86, 32, 53, 46, 46, 46, 46, 44]
+        )
     soma_pesos = sum(pesos)
     larguras_colunas = [p / soma_pesos * largura_disponivel for p in pesos]
 
     def _tabela_itens(itens_grupo):
         cabecalho = ["", "Pedido", "Cliente", "Produto", "Qtd"]
+        if incluir_valores:
+            cabecalho.append("Venda item<br/>(R$)")
         if incluir_mp:
             cabecalho.append('Matéria-prima<br/><font size="6.2">(unitário/lote)</font>')
         cabecalho += ["Incluído", "Solicitado", "Previsto", "Início OP", "Situação prazo"]
+        estilo_valor_cab = ParagraphStyle("valor_cab_multi", parent=estilo_cabecalho_tabela, alignment=2)
+        estilo_valor_item = ParagraphStyle("valor_item_multi", parent=estilo_celula, fontSize=8.2, leading=9.6, alignment=2)
+        estilo_total_ped = ParagraphStyle("total_ped_multi", parent=estilo_celula, fontName="Helvetica-Bold", fontSize=6.8, leading=8.0, textColor=colors.HexColor("#0f5132"))
         dados_tabela = [[
-            (Paragraph(c, estilo_destaque_cabecalho if c in ("Pedido", "Cliente", "Produto", "Qtd") else estilo_cabecalho_tabela) if c else "")
+            (Paragraph(c, estilo_destaque_cabecalho if c in ("Pedido", "Cliente", "Produto", "Qtd") else (estilo_valor_cab if "(R$)" in c else estilo_cabecalho_tabela)) if c else "")
             for c in cabecalho
         ]]
         cores_linhas = [COR_CABECALHO_BG]
@@ -21743,6 +21883,9 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
 
                 if indice_no_grupo == 0:
                     cel_pedido = Paragraph((pedido.pedido_venda if pedido else None) or "—", estilo_destaque)
+                    if incluir_valores:
+                        total_ped = totais_pedido.get(item.pedido_id) or 0
+                        cel_pedido = [cel_pedido, Paragraph(f"Total pedido<br/>{_fmt_valor_venda(total_ped)}", estilo_total_ped)]
                     cel_cliente = Paragraph((pedido.cliente if pedido else None) or "—", estilo_destaque)
                 else:
                     cel_pedido = ""
@@ -21755,6 +21898,8 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
                     Paragraph(item.descricao_produto or "—", estilo_destaque),
                     Paragraph(str(qtd_txt), estilo_destaque),
                 ]
+                if incluir_valores:
+                    linha_tabela.append(Paragraph(_fmt_valor_venda(item.valor_total), estilo_valor_item))
                 if incluir_mp:
                     linha_tabela.append(_celula_materia_item(item))
                 linha_tabela += [
@@ -21822,6 +21967,9 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
             elementos.append(_faixa(f"{titulo} — {len(itens_grupo)} item(ns)", cor_fundo, fonte=17))
             if itens_grupo:
                 elementos.append(_tabela_itens(itens_grupo))
+                if incluir_valores:
+                    elementos.append(Spacer(1, 1.5 * mm))
+                    elementos.append(_linha_total_venda(f"TOTAL DE VENDA — {titulo} — {rotulo}", _soma_venda_itens(itens_grupo), largura_disponivel, 1.0, fonte=9.5))
                 if incluir_mp:
                     elementos.append(Spacer(1, 2 * mm))
                     elementos.extend(_secao_materia_prima_bloco(itens_grupo, f"{titulo} — {rotulo}"))
@@ -21829,6 +21977,13 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
                 elementos.append(Spacer(1, 2 * mm))
                 elementos.append(Paragraph("Nenhum item nesta situação no momento.", estilos["Normal"]))
             elementos.append(Spacer(1, 5 * mm))
+
+        if incluir_valores and itens:
+            elementos.append(_linha_total_venda(
+                f"TOTAL DE VENDA DA ESTAÇÃO — {rotulo}" + (" (EM PRODUÇÃO + PENDENTE)" if status_filtro == "ambos" else ""),
+                _soma_venda_itens(itens), largura_disponivel, 1.0, fonte=11,
+            ))
+            elementos.append(Spacer(1, 3 * mm))
 
         # Total geral da ESTAÇÃO (Pendente + Em produção), quando o filtro é
         # "ambos" — mesmo padrão do relatório de uma estação só: os totais
@@ -21856,10 +22011,21 @@ def _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=
 
         elementos.append(Spacer(1, 4 * mm))
 
+    if incluir_valores and estacoes_com_itens:
+        elementos.append(CondPageBreak(30 * mm))
+        elementos.append(_linha_total_venda(
+            f"TOTAL DE VENDA — {len(estacoes_com_itens)} ESTAÇÃO(ÕES) ({len(todos_itens)} item(ns))",
+            _soma_venda_itens(todos_itens), largura_disponivel, 1.0, fonte=12,
+        ))
+        elementos.append(Spacer(1, 2 * mm))
+        elementos.append(Paragraph(NOTA_VENDA_PDF, ParagraphStyle("nota_venda_multi", parent=estilo_celula, fontName="Helvetica-Oblique", textColor=colors.HexColor("#495057"))))
+
     doc.build(elementos)
     buffer.seek(0)
     resposta = Response(buffer.getvalue(), mimetype="application/pdf")
     sufixo_mp = "com_mp" if incluir_mp else "somente_status"
+    if incluir_valores:
+        sufixo_mp += "_com_valores"
     nome_arquivo = f"estacoes_selecionadas_{status_filtro}_{sufixo_mp}_{date.today().isoformat()}.pdf"
     resposta.headers["Content-Disposition"] = f"attachment; filename={nome_arquivo}"
     return resposta
@@ -30908,6 +31074,14 @@ def register_routes(app):
             atualizado_em=_agora_brt().strftime("%d/%m/%Y %H:%M"),
         )
 
+    def _pdf_estacao_com_valores():
+        """Valor de venda nos PDFs de estação (pedido do Bruno, 05/10/2026:
+        "valor de venda de cada item, pedido total e de toda estação").
+        Ligado por padrão (`valores=0` desliga) e SÓ pra ADMIN/PCP/GESTAO —
+        o PDF das estações também circula no chão de fábrica (LIDER etc.),
+        que não vê preço de venda."""
+        return current_user.role in ("ADMIN", "PCP", "GESTAO") and request.args.get("valores", "1") != "0"
+
     @app.route("/estacoes/<nome>/relatorio.pdf")
     @login_required
     def estacao_relatorio_pdf(nome):
@@ -30927,7 +31101,7 @@ def register_routes(app):
         incluir_mp = request.args.get("mp", "1") != "0"
 
         itens = _itens_relatorio_estacao(nome, status_filtro)
-        return _gerar_pdf_estacao(estacao, itens, status_filtro, incluir_mp=incluir_mp)
+        return _gerar_pdf_estacao(estacao, itens, status_filtro, incluir_mp=incluir_mp, incluir_valores=_pdf_estacao_com_valores())
 
     @app.route("/estacoes/relatorio-multiplo.pdf")
     @login_required
@@ -30976,7 +31150,7 @@ def register_routes(app):
             (estacoes_por_nome[nome_ord], _itens_relatorio_estacao(nome_ord, status_filtro))
             for nome_ord in ordem
         ]
-        return _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=incluir_mp)
+        return _gerar_pdf_estacoes_multiplas(estacoes_com_itens, status_filtro, incluir_mp=incluir_mp, incluir_valores=_pdf_estacao_com_valores())
 
     @app.route("/estacoes/relatorio-conclusoes.pdf")
     @login_required

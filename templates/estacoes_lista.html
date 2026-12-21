@@ -78,6 +78,23 @@
             </div>
           </div>
 
+          {% if current_user.role in ("ADMIN", "PCP", "GESTAO") %}
+          <!-- Valor de venda no PDF (pedido do Bruno, 05/10/2026: "valor de
+               venda de cada item, pedido total e de toda estação") — ligado
+               por padrão; valores=0 desliga. -->
+          <label class="form-label small text-muted mb-1">Valor de venda</label>
+          <div class="d-flex flex-wrap gap-3 mb-3">
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="valores" id="valoresEstacoesSim" value="1" checked>
+              <label class="form-check-label small" for="valoresEstacoesSim">Incluir (por item, por pedido e total da estação)</label>
+            </div>
+            <div class="form-check">
+              <input class="form-check-input" type="radio" name="valores" id="valoresEstacoesNao" value="0">
+              <label class="form-check-label small" for="valoresEstacoesNao">Sem valores</label>
+            </div>
+          </div>
+          {% endif %}
+
           <div class="d-flex justify-content-between align-items-center mb-1">
             <label class="form-label small text-muted mb-0">Estações</label>
             <div>
