@@ -144,7 +144,7 @@ const LAYOUT = {
 };
 
 /* ------------------------------------------------------------------ cena */
-const cena = { pronta: false, areas: {}, moveis: [], hits: [], labels: {} };
+const cena = { pronta: false, areas: {}, moveis: [], hits: [], labels: {}, deco: [] };   // deco = bonequinhos decorativos (saem de cena quando o quadro real de colaboradores aparece)
 let renderer, scene, camera, controls, raycaster;
 const mats = {};
 function mat(cor, o = {}) {
@@ -170,6 +170,7 @@ function torus(g, r, t, x, y, z, cor) {
 function pessoa(g, x, z, cor = 0x1f5fbf, capacete = 0xf2c230) {
   const corpo = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.55, 3, 8), mat(cor)); corpo.position.set(x, 0.65, z); corpo.castShadow = true; g.add(corpo);
   const cab = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), mat(capacete)); cab.position.set(x, 1.22, z); cab.castShadow = true; g.add(cab);
+  cena.deco.push(corpo, cab);
   return corpo;
 }
 function paleteComCaixas(g, x, z, n = 2, cor = 0xc89b63, escala = 1) {
@@ -525,6 +526,7 @@ function pintarRotulos() {
     el.className = "p360-label st-" + corStatus(id) + (dest === id ? " hover" : "") + (a && a.atrasados ? " tem-atraso" : "") +
       (f ? (f.has(id) ? " acesa" : " apagado") : "") + (ESTADO.piscou && ESTADO.piscou.has(id) ? " piscou" : "");
   });
+  colabSincronizar();
 }
 function idDestaque() { return ESTADO.hover || ESTADO.foco || null; }
 function definirHover(id) {
@@ -618,12 +620,20 @@ function ligarInteracao() {
   cv.addEventListener("pointerdown", e => { ini = { x: e.clientX, y: e.clientY }; cv.style.cursor = "grabbing"; esconderTip(); });
   cv.addEventListener("pointermove", e => {
     if (e.pointerType === "touch" || (e.buttons && e.buttons !== 0)) return;
+    const cid = pegarColab(e);          // avatar de colaborador tem prioridade sobre a área
+    if (cid != null) {
+      if (COLAB.hoverAv !== cid) { COLAB.hoverAv = cid; colabMostrarTip(cid, false); colabMarcarLista(); }
+      cv.style.cursor = "pointer"; definirHover(null); return;
+    }
+    if (COLAB.hoverAv != null) { COLAB.hoverAv = null; colabMarcarLista(); if (COLAB.sel) colabMostrarTip(COLAB.sel, true); else colabEsconderTip(); }
     definirHover(pegarArea(e));        // só destaca o setor; a janela abre no clique
   });
-  cv.addEventListener("pointerleave", () => definirHover(null));
+  cv.addEventListener("pointerleave", () => { definirHover(null); if (COLAB.hoverAv != null) { COLAB.hoverAv = null; colabMarcarLista(); if (!COLAB.sel) colabEsconderTip(); } });
   cv.addEventListener("pointerup", e => {
     cv.style.cursor = ESTADO.hover ? "pointer" : "grab";
     if (!ini) return; const moveu = Math.hypot(e.clientX - ini.x, e.clientY - ini.y) > 6; ini = null; if (moveu) return;
+    const cid = pegarColab(e);          // clique num avatar: seleciona (e rola a lista até o nome)
+    if (cid != null) { colabSelecionar(cid, { rolar: true, alternar: true }); return; }
     const id = pegarArea(e);
     if (id) abrirModal(id);
   });
@@ -654,6 +664,7 @@ function laco() {
     A.halo.material.opacity = st === "critico" && !(filtro && !acesa) ? (reduzMovimento ? 0.22 : 0.12 + 0.14 * (0.5 + 0.5 * Math.sin(t * 3))) : 0;   // halo pulsando sob a área crítica
   });
   animarFluxos(t);
+  if (COLAB.pronto) colabAnimar(t, dt);
   controls.update();
   renderer.render(scene, camera);
 }
@@ -763,6 +774,354 @@ function sairTv() {
 btnTv.addEventListener("click", () => (ESTADO.tv ? sairTv() : entrarTv()));
 document.addEventListener("fullscreenchange", () => { if (ESTADO.tv && ESTADO.tvFs && !document.fullscreenElement) sairTv(); });
 
+
+/* ------------------------------------------------------------------ QUADRO DE COLABORADORES (05/10/2026) */
+/* Avatares 3D por área + painel lateral. Os dados vêm do banco (tabela colaboradores_planta) via CFG.colab e as rotas
+   /planta-360/colaboradores*. O posicionamento é automático: mede os obstáculos (máquinas, estoques) de cada área, monta uma
+   grade de pontos livres e espalha os avatares neles; recalcula toda vez que o quadro muda. */
+const COR_SETOR = {
+  pu: "#1f9e89", rebarba: "#8e5bd6", espumagem: "#3f7fe0", corte: "#e0752d", metalmecanica: "#b5446e", projeto_especial: "#2c7a7b",
+  pig_mandril: "#5a67d8", borracha: "#8a6a47", silicone: "#d97706", expedicao: "#0f766e", qualidade: "#4d7c0f", pcp: "#4338ca",
+  pd: "#a21caf", almoxarifado: "#475569", geral: "#1e293b",
+};
+const AREA_PAI = { rebarba: "pu" };                       // a zona REBARBA fica dentro da área PU
+const REBARBA = { x0: 7.3, x1: 9.5, z0: -7.4, z1: -5.0 };  // retângulo (coordenadas locais da área PU)
+const GERAL_POS = { x: 0, z0: -7.5, passo: 1.5 };          // visão geral: corredor central, entre as raias das empilhadeiras
+const COLAB = { lista: [], areas: [], editar: false, av: new Map(), sel: null, q: "", chip: null, visivel: true, obst: {}, tip: null, edit: null, confirma: null };
+const hexNum = h => parseInt(h.replace("#", ""), 16);
+const rotArea = id => { const a = COLAB.areas.find(x => x.id === id); return a ? a.rotulo : id; };
+const corSetor = id => COR_SETOR[id] || "#475569";
+
+/* ---- avatar ---- */
+const GEO_AV = {};
+function geoAv(k, f) { return GEO_AV[k] || (GEO_AV[k] = f()); }
+function criarAvatar(c) {
+  const g = new THREE.Group(); g.userData.colabId = c.id;
+  const mt = (cor, o = {}) => new THREE.MeshStandardMaterial({ color: cor, roughness: 0.7, metalness: 0.05, ...o });
+  const lider = !!c.lider, geral = c.area === "geral";
+  const mats_ = [];
+  const mk = (geo, material, x, y, z) => { mats_.push(material); const m = new THREE.Mesh(geo, material); m.position.set(x, y, z); m.castShadow = true; g.add(m); return m; };
+  const base = new THREE.Mesh(geoAv("base", () => new THREE.CircleGeometry(0.46, 24)), new THREE.MeshBasicMaterial({ color: hexNum(corSetor(c.area)), transparent: true, opacity: 0.55, depthWrite: false }));
+  base.rotation.x = -Math.PI / 2; base.position.y = 0.04; base.renderOrder = 3; g.add(base); mats_.push(base.material); base.userData.base = true;
+  const anel = new THREE.Mesh(geoAv("anelBase", () => new THREE.RingGeometry(0.46, 0.56, 28)), new THREE.MeshBasicMaterial({ color: lider ? 0xf2c230 : 0xffffff, transparent: true, opacity: lider ? 0.95 : 0.7, depthWrite: false, side: THREE.DoubleSide }));
+  anel.rotation.x = -Math.PI / 2; anel.position.y = 0.05; anel.renderOrder = 3; g.add(anel); mats_.push(anel.material);
+  mk(geoAv("corpo", () => new THREE.CapsuleGeometry(0.2, 0.5, 3, 8)), mt(hexNum(corSetor(c.area))), 0, 0.55, 0);
+  mk(geoAv("cab", () => new THREE.SphereGeometry(0.17, 12, 10)), mt(0xf1c9a5), 0, 1.1, 0);
+  if (lider || geral) {   // capacete + aro flutuante
+    const cor = geral ? 0xffffff : 0xf2c230, aro = geral ? 0x19b5a5 : 0xffcf33;
+    mk(geoAv("capacete", () => new THREE.SphereGeometry(0.2, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2)), mt(cor), 0, 1.13, 0);
+    mk(geoAv("aba", () => new THREE.CylinderGeometry(0.27, 0.27, 0.03, 16)), mt(cor), 0, 1.12, 0);
+    const ar = mk(geoAv("aro", () => new THREE.TorusGeometry(0.26, 0.035, 8, 22)), mt(aro, { emissive: aro, emissiveIntensity: 0.55 }), 0, 1.6, 0);
+    ar.rotation.x = Math.PI / 2; ar.userData.aro = true; ar.castShadow = false;
+  } else {
+    mk(geoAv("cabelo", () => new THREE.SphereGeometry(0.175, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.45)), mt(0x3b2f2a), 0, 1.12, -0.01);
+  }
+  const sel = new THREE.Mesh(geoAv("sel", () => new THREE.RingGeometry(0.62, 0.74, 32)), new THREE.MeshBasicMaterial({ color: 0x1f5fbf, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide }));
+  sel.rotation.x = -Math.PI / 2; sel.position.y = 0.06; sel.renderOrder = 4; sel.visible = false; g.add(sel);
+  const hit = new THREE.Mesh(geoAv("hit", () => new THREE.CylinderGeometry(0.5, 0.5, 2, 8)), new THREE.MeshBasicMaterial({ visible: false }));
+  hit.position.y = 1; g.add(hit);
+  g.scale.setScalar(1.8);
+  mats_.forEach(m => { m.userData.t0 = m.transparent; m.userData.op0 = m.opacity; m.userData.dw = m.depthWrite; });
+  g.userData.mats = mats_; g.userData.sel = sel; g.userData.dim = false;
+  return g;
+}
+function avatarDim(g, dim) {
+  if (g.userData.dim === dim) return; g.userData.dim = dim;
+  g.userData.mats.forEach(m => { m.transparent = dim || m.userData.t0; m.opacity = dim ? 0.16 : m.userData.op0; m.depthWrite = dim ? false : m.userData.dw; m.needsUpdate = true; });
+}
+
+/* ---- obstáculos e grade de pontos livres ---- */
+function obstaculosArea(id) {
+  if (COLAB.obst[id]) return COLAB.obst[id];
+  const A = cena.areas[id], out = []; if (!A) return (COLAB.obst[id] = out);
+  const g = A.grupo; g.updateMatrixWorld(true);
+  const deco = new Set(cena.deco);
+  g.traverse(o => {
+    if (!o.isMesh || deco.has(o)) return;
+    const b = new THREE.Box3().setFromObject(o);
+    if (b.min.y > 2.8 || b.max.y < 0.62) return;          // ponte rolante / tubulação aérea e coisas rasteiras
+    out.push(b);
+  });
+  cena.moveis.forEach(m => {                              // empilhadeira interna: reserva o trecho por onde ela anda
+    if (m.obj.parent !== g || m.tipo !== "vaiVem") return;
+    const b = new THREE.Box3().setFromObject(m.obj);
+    if (m.eixo === "x") { b.min.x = g.position.x + m.ini - 1.3; b.max.x = g.position.x + m.fim + 1.3; } else { b.min.z = g.position.z + m.ini - 1.3; b.max.z = g.position.z + m.fim + 1.3; }
+    out.push(b);
+  });
+  return (COLAB.obst[id] = out);
+}
+function rebarbaMundo() { const L = LAYOUT.pu; return { x0: L.cx + REBARBA.x0, x1: L.cx + REBARBA.x1, z0: L.cz + REBARBA.z0, z1: L.cz + REBARBA.z1 }; }
+function livre(x, z, obs, r, rects) {
+  for (const b of obs) if (x > b.min.x - r && x < b.max.x + r && z > b.min.z - r && z < b.max.z + r) return false;
+  for (const q of rects) if (x > q.x0 && x < q.x1 && z > q.z0 && z < q.z1) return false;
+  return true;
+}
+function espalhar(n, cand, ancora) {
+  if (!n || !cand.length) return [];
+  const esc = [];
+  let melhor = null, md = 1e9;
+  cand.forEach(p => { const d = Math.hypot(p[0] - ancora[0], p[1] - ancora[1]); if (d < md) { md = d; melhor = p; } });
+  esc.push(melhor);
+  while (esc.length < n) {
+    let b = null, bs = -1;
+    cand.forEach(p => { const d = Math.min(...esc.map(e => Math.hypot(p[0] - e[0], p[1] - e[1]))); if (d > bs) { bs = d; b = p; } });
+    if (!b || bs < 0.5) break; esc.push(b);
+  }
+  return esc;
+}
+function posicoesArea(id, n) {
+  if (id === "geral") return Array.from({ length: n }, (_, i) => [GERAL_POS.x + (i % 2 ? 1 : 0) * 0.0, GERAL_POS.z0 + i * GERAL_POS.passo]);
+  const pai = AREA_PAI[id] || id, L = LAYOUT[pai]; if (!L) return [];
+  const obs = obstaculosArea(pai), rb = rebarbaMundo();
+  const rects = id === "pu" ? [{ x0: rb.x0 - 0.9, x1: rb.x1 + 0.9, z0: rb.z0 - 0.9, z1: rb.z1 + 0.9 }] : [];
+  let area = id === "rebarba" ? { x0: rb.x0, x1: rb.x1, z0: rb.z0, z1: rb.z1 } : { x0: L.cx - L.w / 2, x1: L.cx + L.w / 2, z0: L.cz - L.d / 2, z1: L.cz + L.d / 2 };
+  let ancora = id === "rebarba" ? [(rb.x0 + rb.x1) / 2, (rb.z0 + rb.z1) / 2] : [L.cx, L.cz + L.d * 0.25];
+  const tentativas = id === "rebarba" ? [[0.55, 0.2, 0.3], [0.4, 0.1, 0.1]] : [[0.9, 1.1, 0.6], [0.6, 0.9, 0.5], [0.45, 0.7, 0.35]];
+  let res = [];
+  for (const [passo, margem, raio] of tentativas) {
+    const cand = [];
+    for (let x = area.x0 + margem; x <= area.x1 - margem + 1e-6; x += passo) for (let z = area.z0 + margem; z <= area.z1 - margem + 1e-6; z += passo)
+      if (livre(x, z, obs, raio, rects)) cand.push([x, z]);
+    res = espalhar(n, cand, ancora);
+    if (res.length >= n) break;
+  }
+  while (res.length < n) res.push([ancora[0] + (res.length % 3) * 0.9, ancora[1] + Math.floor(res.length / 3) * 0.9]);   // último recurso: perto da âncora
+  return res;
+}
+
+/* ---- cena: zona REBARBA + avatares ---- */
+function desenharZonaRebarba() {
+  const rb = rebarbaMundo(), w = rb.x1 - rb.x0, d = rb.z1 - rb.z0;
+  const cv = document.createElement("canvas"); cv.width = 256; cv.height = Math.round(256 * d / w); const c = cv.getContext("2d");
+  c.fillStyle = "rgba(142,91,214,.38)"; c.fillRect(0, 0, cv.width, cv.height);
+  c.strokeStyle = "#6d3fc0"; c.lineWidth = 12; c.setLineDash([26, 14]); c.strokeRect(5, 5, cv.width - 10, cv.height - 10);
+  c.setLineDash([]); c.fillStyle = "#5b34a3"; c.font = "bold 34px sans-serif"; c.textAlign = "center"; c.textBaseline = "middle"; c.fillText("REBARBA", cv.width / 2, cv.height / 2);
+  const tx = new THREE.CanvasTexture(cv); tx.anisotropy = 4;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshBasicMaterial({ map: tx, transparent: true, depthWrite: false }));
+  m.rotation.x = -Math.PI / 2; m.position.set((rb.x0 + rb.x1) / 2, 0.32, (rb.z0 + rb.z1) / 2); m.renderOrder = 5;
+  scene.add(m); COLAB.zona = m;
+}
+function colabReposicionar(imediato) {
+  if (!cena.pronta) return;
+  const porArea = {};
+  COLAB.lista.forEach(c => { (porArea[c.area] = porArea[c.area] || []).push(c); });
+  const vivos = new Set(COLAB.lista.map(c => c.id));
+  COLAB.av.forEach((g, id) => { if (!vivos.has(id)) { scene.remove(g); COLAB.av.delete(id); if (COLAB.sel === id) COLAB.sel = null; } });
+  Object.entries(porArea).forEach(([area, cs]) => {
+    cs.sort((a, b) => (b.lider - a.lider) || (a.ordem - b.ordem) || (a.id - b.id));
+    const pos = posicoesArea(area, cs.length);
+    cs.forEach((c, i) => {
+      let g = COLAB.av.get(c.id);
+      if (g && (g.userData.area !== c.area || g.userData.lider !== !!c.lider)) { scene.remove(g); COLAB.av.delete(c.id); g = null; }   // trocou de setor/destaque: refaz o boneco
+      if (!g) { g = criarAvatar(c); g.userData.area = c.area; g.userData.lider = !!c.lider; g.userData.alvo = new THREE.Vector3(); g.position.set(pos[i][0], 0.2, pos[i][1]); scene.add(g); COLAB.av.set(c.id, g); }
+      g.userData.alvo.set(pos[i][0], 0.2, pos[i][1]);
+      if (imediato) g.position.copy(g.userData.alvo);
+      g.rotation.y = area === "geral" ? Math.PI * 0.15 : 0.5;
+    });
+  });
+  COLAB.aplicaVisibilidade();
+}
+
+/* ---- visibilidade / filtros / destaque ---- */
+function colabCorresponde(c) {
+  const n = norm(COLAB.q).trim();
+  if (n && !(norm(c.nome).includes(n) || norm(rotArea(c.area)).includes(n))) return false;
+  if (COLAB.chip && c.area !== COLAB.chip) return false;
+  return true;
+}
+function colabEmFiltroPedido(c) {                    // sincroniza com a busca de pedido já existente (áreas acesas)
+  const f = ESTADO.filtroAreas; if (!f) return true;
+  return c.area === "geral" || f.has(AREA_PAI[c.area] || c.area);
+}
+COLAB.aplicaVisibilidade = function () {
+  COLAB.av.forEach((g, id) => {
+    const c = COLAB.lista.find(x => x.id === id); if (!c) return;
+    g.visible = COLAB.visivel;
+    avatarDim(g, !(colabCorresponde(c) && colabEmFiltroPedido(c)) && COLAB.sel !== id);
+    g.userData.sel.visible = COLAB.sel === id;
+  });
+  if (COLAB.zona) COLAB.zona.visible = true;
+  cena.deco.forEach(o => { o.visible = !COLAB.visivel; });   // os bonequinhos decorativos saem de cena quando o quadro real aparece
+};
+function colabSincronizar() {                        // chamado a cada mudança de hover/filtro (pintarRotulos)
+  if (!COLAB.pronto) return;
+  COLAB.aplicaVisibilidade(); colabMarcarLista();
+}
+function colabSelecionar(id, opc = {}) {
+  COLAB.sel = COLAB.sel === id && opc.alternar ? null : id;
+  COLAB.aplicaVisibilidade(); colabMarcarLista();
+  const g = COLAB.sel && COLAB.av.get(COLAB.sel);
+  if (g && COLAB.visivel) { if (opc.camera) colabFocarCamera(g.userData.alvo); colabMostrarTip(COLAB.sel, true); }
+  else if (!COLAB.sel) colabEsconderTip();
+  if (COLAB.sel && opc.rolar) { const li = document.querySelector(`#p360ColabLista [data-cid="${COLAB.sel}"]`); if (li) li.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+}
+function colabFocarCamera(p) {
+  COLAB.foco = { alvo: new THREE.Vector3(p.x, 0, p.z), n: 0 };
+}
+function colabPassoCamera() {
+  const f = COLAB.foco; if (!f || !controls) return;
+  const d = new THREE.Vector3(f.alvo.x - controls.target.x, 0, f.alvo.z - controls.target.z);
+  if (d.length() < 0.05 || f.n++ > 90) { COLAB.foco = null; return; }
+  d.multiplyScalar(0.14); controls.target.add(d); camera.position.add(d);
+}
+
+/* ---- cartão (tooltip) do avatar ---- */
+function colabTipHtml(c) {
+  const papel = c.area === "geral" ? "👁 Responsável geral / coordenação" : (c.lider ? "⭐ Líder / destaque da área" : "Colaborador");
+  return `<b>${esc(c.nome)}</b><div><i class="cdot" style="background:${corSetor(c.area)}"></i>${esc(rotArea(c.area))}</div><div class="papel${c.lider ? " lider" : ""}">${papel}</div>`;
+}
+function colabMostrarTip(id, fixo) {
+  const c = COLAB.lista.find(x => x.id === id), el = COLAB.tipEl; if (!c || !el) return;
+  el.innerHTML = colabTipHtml(c); el.hidden = false; COLAB.tip = id; COLAB.tipFixo = !!fixo;
+  clearTimeout(COLAB.tipT); if (fixo) COLAB.tipT = setTimeout(() => { if (COLAB.tipFixo && COLAB.tip === id) colabEsconderTip(); }, 5000);
+  colabPosicionarTip();
+}
+function colabEsconderTip() { if (!COLAB.tipEl) return; COLAB.tipEl.hidden = true; COLAB.tip = null; COLAB.tipFixo = false; clearTimeout(COLAB.tipT); }
+function colabPosicionarTip() {
+  const g = COLAB.tip && COLAB.av.get(COLAB.tip), el = COLAB.tipEl; if (!g || el.hidden) return;
+  const v = new THREE.Vector3(g.position.x, 3.3, g.position.z).project(camera), w = stage.clientWidth, h = stage.clientHeight;
+  const x = Math.max(8, Math.min((v.x * 0.5 + 0.5) * w - el.offsetWidth / 2, w - el.offsetWidth - 8)), y = Math.max(8, (-v.y * 0.5 + 0.5) * h - el.offsetHeight - 6);
+  el.style.left = x + "px"; el.style.top = y + "px";
+}
+function pegarColab(ev) {
+  if (!COLAB.visivel || !COLAB.av.size) return null;
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), camera);
+  const h = raycaster.intersectObjects([...COLAB.av.values()].filter(g => g.visible && !g.userData.dim), true);
+  for (const x of h) { let o = x.object; while (o && o.userData.colabId == null) o = o.parent; if (o) return o.userData.colabId; }
+  return null;
+}
+function colabAnimar(t, dt) {
+  const k = 1 - Math.exp(-dt * 7);
+  COLAB.av.forEach((g, id) => {
+    if (g.userData.alvo && g.position.distanceToSquared(g.userData.alvo) > 1e-4) g.position.lerp(g.userData.alvo, k);
+    const sel = COLAB.sel === id;
+    g.position.y = 0.2 + (sel && !reduzMovimento ? 0.12 * Math.abs(Math.sin(t * 5)) : 0);
+    if (sel) g.userData.sel.scale.setScalar(1 + (reduzMovimento ? 0 : 0.12 * Math.sin(t * 5)));
+    const aro = g.children.find(o => o.userData.aro); if (aro && !reduzMovimento) { aro.position.y = 1.6 + 0.04 * Math.sin(t * 3 + id); aro.rotation.z = t * 1.2; }
+  });
+  colabPassoCamera();
+  if (COLAB.tip) colabPosicionarTip();
+}
+
+/* ---- painel lateral ---- */
+const colabEl = id => document.getElementById(id);
+function colabAgrupar() {
+  const ordem = COLAB.areas.map(a => a.id), grupos = {};
+  COLAB.lista.forEach(c => { (grupos[c.area] = grupos[c.area] || []).push(c); });
+  return ordem.filter(a => grupos[a]).map(a => ({ id: a, itens: grupos[a].slice().sort((x, y) => (y.lider - x.lider) || x.nome.localeCompare(y.nome, "pt")) }));
+}
+function colabRender() {
+  const lista = colabEl("p360ColabLista"); if (!lista) return;
+  const total = COLAB.lista.length, grupos = colabAgrupar();
+  colabEl("p360ColabTotal").textContent = total;
+  colabEl("p360ColabTabN").textContent = total;
+  colabEl("p360ColabChips").innerHTML = grupos.map(g => `<button type="button" class="cchip${COLAB.chip === g.id ? " on" : ""}" data-chip="${esc(g.id)}" title="Filtrar por ${esc(rotArea(g.id))}"><i style="background:${corSetor(g.id)}"></i>${esc(rotArea(g.id))} <b>${g.itens.length}</b></button>`).join("");
+  let html = "", achou = 0;
+  grupos.forEach(g => {
+    const its = g.itens.filter(colabCorresponde); if (!its.length) return; achou += its.length;
+    html += `<div class="cgrupo" data-area="${esc(g.id)}"><div class="cg-h" data-area="${esc(g.id)}" title="Destacar a área na planta"><i style="background:${corSetor(g.id)}"></i><span>${esc(rotArea(g.id))}</span><b>${g.itens.length}</b></div>`;
+    its.forEach(c => {
+      const conf = COLAB.confirma === c.id;
+      html += `<div class="cli${COLAB.sel === c.id ? " sel" : ""}" data-cid="${c.id}"><span class="cav" style="background:${corSetor(c.area)}">${c.lider ? "⭐" : esc((c.nome[0] || "?"))}</span><span class="cn">${esc(c.nome)}${c.lider ? ' <em>líder</em>' : ""}</span>` +
+        (COLAB.editar ? (conf ? `<span class="cconf">Remover? <button type="button" data-ac="sim" data-cid="${c.id}">Sim</button><button type="button" data-ac="nao">Não</button></span>` : `<span class="cacoes"><button type="button" data-ac="edit" data-cid="${c.id}" title="Editar">✎</button><button type="button" data-ac="del" data-cid="${c.id}" title="Remover">🗑</button></span>`) : "") + `</div>`;
+    });
+    html += `</div>`;
+  });
+  lista.innerHTML = html || `<div class="cvazio">${total ? "Ninguém encontrado com esse filtro." : "Quadro vazio."}</div>`;
+  colabEl("p360ColabAcha").textContent = (COLAB.q || COLAB.chip) ? `${achou} de ${total}` : "";
+  colabMarcarLista();
+}
+function colabMarcarLista() {
+  const f = ESTADO.filtroAreas;
+  document.querySelectorAll("#p360ColabLista .cli").forEach(li => { li.classList.toggle("sel", +li.dataset.cid === COLAB.sel); li.classList.toggle("hov", +li.dataset.cid === COLAB.hoverAv); });
+  document.querySelectorAll("#p360ColabLista .cgrupo").forEach(gr => {
+    const a = gr.dataset.area, pai = AREA_PAI[a] || a;
+    gr.classList.toggle("apagado", !!f && a !== "geral" && !f.has(pai));
+    gr.classList.toggle("quente", ESTADO.hover === pai || ESTADO.foco === pai || (!!f && f.has(pai)));
+  });
+}
+function colabFormAbrir(c) {
+  COLAB.edit = c ? c.id : 0;
+  const f = colabEl("p360ColabForm"); f.hidden = false;
+  colabEl("p360ColabFormTit").textContent = c ? "Editar colaborador" : "Novo colaborador";
+  colabEl("cfNome").value = c ? c.nome : ""; colabEl("cfArea").value = c ? c.area : (COLAB.chip || "pu"); colabEl("cfLider").checked = c ? !!c.lider : false;
+  colabEl("cfErro").textContent = ""; colabEl("cfNome").focus();
+}
+function colabFormFechar() { COLAB.edit = null; colabEl("p360ColabForm").hidden = true; }
+async function colabApi(url, corpo) {
+  try {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Requested-With": "fetch" }, body: JSON.stringify(corpo || {}) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) return { erro: j.erro || (r.status === 403 ? "Sem permissão para alterar o quadro." : "Não foi possível salvar. Tente de novo.") };
+    return j;
+  } catch (e) { return { erro: "Sem conexão com o servidor." }; }
+}
+function colabAplicar(j, imediato) {
+  COLAB.lista = (j.lista || []).map((c, i) => ({ ordem: i, ...c })); COLAB.areas = j.areas || COLAB.areas; COLAB.editar = !!j.pode_editar;
+  COLAB.confirma = null;
+  colabRender(); colabReposicionar(imediato); colabSincronizar();
+}
+function colabLigarPainel() {
+  const q = colabEl("p360ColabQ");
+  q.addEventListener("input", () => { COLAB.q = q.value; colabRender(); COLAB.aplicaVisibilidade(); });
+  colabEl("p360ColabChips").addEventListener("click", ev => { const b = ev.target.closest("[data-chip]"); if (!b) return; COLAB.chip = COLAB.chip === b.dataset.chip ? null : b.dataset.chip; colabRender(); COLAB.aplicaVisibilidade(); });
+  const lista = colabEl("p360ColabLista");
+  lista.addEventListener("click", async ev => {
+    const ac = ev.target.closest("[data-ac]");
+    if (ac) {
+      const id = +ac.dataset.cid, c = COLAB.lista.find(x => x.id === id);
+      if (ac.dataset.ac === "edit" && c) colabFormAbrir(c);
+      else if (ac.dataset.ac === "del") { COLAB.confirma = id; colabRender(); }
+      else if (ac.dataset.ac === "nao") { COLAB.confirma = null; colabRender(); }
+      else if (ac.dataset.ac === "sim") { const j = await colabApi(`${CFG.urlColab}/${id}/remover`); if (j.erro) alert(j.erro); else colabAplicar(j); }
+      return;
+    }
+    const li = ev.target.closest(".cli"); if (li) { colabSelecionar(+li.dataset.cid, { camera: true, alternar: true }); return; }
+    const h = ev.target.closest(".cg-h"); if (h) { const a = AREA_PAI[h.dataset.area] || h.dataset.area; if (h.dataset.area !== "geral" && LAYOUT[a]) { ESTADO.foco = ESTADO.foco === a ? null : a; pintarRotulos(); if (ESTADO.foco) colabFocarCamera({ x: LAYOUT[a].cx, z: LAYOUT[a].cz }); } }
+  });
+  lista.addEventListener("mouseover", ev => { const li = ev.target.closest(".cli"); const id = li ? +li.dataset.cid : null; if (id !== COLAB.hoverLi) { COLAB.hoverLi = id; if (id && COLAB.visivel) colabMostrarTip(id, false); else if (!COLAB.sel) colabEsconderTip(); } });
+  lista.addEventListener("mouseleave", () => { COLAB.hoverLi = null; if (!COLAB.sel) colabEsconderTip(); else colabMostrarTip(COLAB.sel, true); });
+  const fa = colabEl("p360ColabAdd"); if (fa) fa.addEventListener("click", () => colabFormAbrir(null));
+  const formEl = colabEl("p360ColabForm");   // some do DOM para quem só visualiza
+  if (formEl) colabEl("cfCancelar").addEventListener("click", colabFormFechar);
+  if (formEl) formEl.addEventListener("submit", async ev => {
+    ev.preventDefault();
+    const corpo = { nome: colabEl("cfNome").value, area: colabEl("cfArea").value, lider: colabEl("cfLider").checked };
+    const j = await colabApi(COLAB.edit ? `${CFG.urlColab}/${COLAB.edit}` : CFG.urlColab, corpo);
+    if (j.erro) { colabEl("cfErro").textContent = j.erro; return; }
+    colabFormFechar(); colabAplicar(j);
+    if (!COLAB.edit) { const novo = [...COLAB.lista].sort((a, b) => b.id - a.id)[0]; if (novo) colabSelecionar(novo.id, { camera: true, rolar: true }); }
+  });
+  const rs = colabEl("p360ColabRestaurar");
+  if (rs) rs.addEventListener("click", async () => {
+    if (!COLAB.restaurarOk) { COLAB.restaurarOk = true; rs.textContent = "Confirmar: substitui TODO o quadro pela lista inicial"; rs.classList.add("perigo"); setTimeout(() => { COLAB.restaurarOk = false; rs.textContent = "↺ Restaurar lista inicial"; rs.classList.remove("perigo"); }, 6000); return; }
+    COLAB.restaurarOk = false; rs.textContent = "↺ Restaurar lista inicial"; rs.classList.remove("perigo");
+    const j = await colabApi(`${CFG.urlColab}/restaurar`); if (j.erro) alert(j.erro); else colabAplicar(j);
+  });
+  const abrir = v => { colabEl("p360Colab").hidden = !v; colabEl("p360ColabTab").hidden = v; try { localStorage.setItem("planta360ColabPainel", v ? "1" : "0"); } catch (e) {} setTimeout(() => cena.pronta && ajustar(), 60); };
+  colabEl("p360ColabFechar").addEventListener("click", () => abrir(false));
+  colabEl("p360ColabTab").addEventListener("click", () => abrir(true));
+  let painel = !celular; try { const s = localStorage.getItem("planta360ColabPainel"); if (s != null) painel = s === "1"; } catch (e) {}
+  abrir(painel);
+  const bt = colabEl("p360ColabToggle");
+  const aplicaToggle = () => { bt.classList.toggle("active", COLAB.visivel); bt.setAttribute("aria-pressed", COLAB.visivel ? "true" : "false"); COLAB.aplicaVisibilidade(); if (!COLAB.visivel) colabEsconderTip(); };
+  try { COLAB.visivel = localStorage.getItem("planta360Colab") !== "0"; } catch (e) {}
+  bt.addEventListener("click", () => { COLAB.visivel = !COLAB.visivel; try { localStorage.setItem("planta360Colab", COLAB.visivel ? "1" : "0"); } catch (e) {} aplicaToggle(); });
+  COLAB.aplicaToggle = aplicaToggle;
+}
+function colabIniciar() {
+  COLAB.tipEl = colabEl("p360ColabTip");
+  COLAB.areas = (CFG.colab && CFG.colab.areas) || []; COLAB.editar = !!(CFG.colab && CFG.colab.pode_editar);
+  const sel = colabEl("cfArea"); if (sel) sel.innerHTML = COLAB.areas.map(a => `<option value="${esc(a.id)}">${esc(a.rotulo)}</option>`).join("");
+  if (!COLAB.editar) document.querySelectorAll(".p360-colab .so-editor").forEach(e => e.remove());
+  colabLigarPainel();
+  if (cena.pronta) desenharZonaRebarba();
+  COLAB.lista = ((CFG.colab && CFG.colab.lista) || []).map((c, i) => ({ ordem: i, ...c }));
+  COLAB.pronto = true;
+  colabRender(); colabReposicionar(true); COLAB.aplicaToggle();
+}
+
 aplicarDados(CFG.dados);
 let visao = "3d"; try { visao = localStorage.getItem("planta360Visao") || "3d"; } catch (e) {}
 if (!webglOk()) {
@@ -770,7 +1129,7 @@ if (!webglOk()) {
   document.querySelector('[data-visao="3d"]').style.display = "none";
   trocarVisao("lista");
 } else {
-  try { montarCena(); aplicarFluxoBtn(); atualizarCena(); trocarVisao(visao === "lista" ? "lista" : "3d"); }
+  try { montarCena(); try { colabIniciar(); } catch (e) { console.error(e); } aplicarFluxoBtn(); atualizarCena(); trocarVisao(visao === "lista" ? "lista" : "3d"); }
   catch (e) { console.error(e); document.getElementById("p360SemWebgl").style.display = ""; trocarVisao("lista"); }
 }
 setInterval(() => { if (!document.hidden && !ESTADO.modal) recarregar(false); }, 60000);   // só atualiza sozinho com o mapa/lista à vista; com a janela de detalhes aberta, a tela fica parada

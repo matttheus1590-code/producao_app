@@ -577,6 +577,20 @@ class Estacao(db.Model):
     ativo = db.Column(db.Boolean, nullable=False, default=True)
 
 
+class ColaboradorPlanta(db.Model):
+    """Quadro de colaboradores mostrado como avatares na PLANTA 360° (05/10/2026).
+    `area` = id da área da planta (ver colaboradores_planta.AREAS_COLAB); `lider` = destaque (capacete dourado)."""
+
+    __tablename__ = "colaboradores_planta"
+
+    id = db.Column(db.Integer, primary_key=True)
+    nome = db.Column(db.String(120), nullable=False)
+    area = db.Column(db.String(40), nullable=False, default="geral")
+    lider = db.Column(db.Boolean, nullable=False, default=False)
+    ordem = db.Column(db.Integer, nullable=False, default=0)
+    criado_em = db.Column(db.DateTime, default=datetime.utcnow)
+
+
 class Transportadora(db.Model):
     """Cadastro de transportadoras — dado 100% novo, não existe nada parecido
     na planilha original (só o "Modelo Frete"/incoterm, que é outra coisa)."""

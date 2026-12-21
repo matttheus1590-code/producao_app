@@ -26,6 +26,7 @@ import logistica_api
 import vendedores as vend_mod
 import seguranca
 import planta360
+import colaboradores_planta as colab_mod
 import regras_prazo
 import autorizacao_faturamento as autfat
 import faturamento_realizado as fatreal
@@ -98,6 +99,7 @@ from models import (
     STATUS_CORES,
     STATUS_OPCOES,
     UFS_BRASIL,
+    ColaboradorPlanta,
     ControleSistema,
     CorrespondenciaManualCusto,
     Estacao,
@@ -1511,6 +1513,7 @@ def create_app():
         # acima) — consolida os pedidos fragmentados em vários registros.
         _consolidar_pedidos_duplicados(app)
         _seed_inicial(app)
+        _semear_colaboradores_planta()  # quadro de colaboradores da Planta 360° (05/10/2026)
         _preencher_acesso_historico(app)  # último acesso de quem já usava o app (18/12/2026)
         _importar_gestao_operacao(app)
         # Roda por último: depende de Pedido/ItemPedido já existirem com todas
@@ -1962,6 +1965,17 @@ def _migrar_usuarios_vendedor_vinculo(app):
         for nome, tipo in faltam:
             conn.execute(text(f"ALTER TABLE usuarios ADD COLUMN {nome} {tipo}"))
     app.logger.info("Migração automática: usuarios.%s criado(s).", ", ".join(n for n, _ in faltam))
+
+
+def _semear_colaboradores_planta():
+    """Grava a lista inicial de colaboradores da Planta 360° UMA vez só (marcador em ControleSistema) —
+    depois disso o quadro é só do usuário: apagar todo mundo não traz a lista de volta."""
+    if ControleSistema.query.filter_by(chave=colab_mod.CHAVE_SEED).first() is not None:
+        return
+    if ColaboradorPlanta.query.count() == 0:
+        colab_mod.semear_inicial(db, ColaboradorPlanta)
+    db.session.add(ControleSistema(chave=colab_mod.CHAVE_SEED))
+    db.session.commit()
 
 
 def _preencher_acesso_historico(app):
@@ -26946,7 +26960,65 @@ def register_routes(app):
         """PLANTA 360° (Bruno, 02/12/2026): a fábrica em 3D isométrico, cada área clicável e com status."""
         if current_user.role not in planta360.PAPEIS_COM_ACESSO:
             abort(403)
-        return render_template("planta360.html", dados=_planta360_dados())
+        return render_template("planta360.html", dados=_planta360_dados(), colab=_colab_payload())
+
+    def _colab_payload():
+        return {
+            "lista": colab_mod.listar(ColaboradorPlanta),
+            "areas": [{"id": a, "rotulo": r} for a, r in colab_mod.AREAS_COLAB],
+            "pode_editar": current_user.role in colab_mod.PAPEIS_EDITAM,
+        }
+
+    def _colab_exigir_edicao():
+        if current_user.role not in colab_mod.PAPEIS_EDITAM:
+            abort(403)
+
+    @app.route("/planta-360/colaboradores.json")
+    @login_required
+    def planta360_colab_lista():
+        if current_user.role not in planta360.PAPEIS_COM_ACESSO:
+            abort(403)
+        return jsonify(_colab_payload())
+
+    @app.route("/planta-360/colaboradores", methods=["POST"])
+    @login_required
+    def planta360_colab_criar():
+        _colab_exigir_edicao()
+        erro, nome, area, lider = colab_mod.validar(request.get_json(silent=True) or {})
+        if erro:
+            return jsonify({"ok": False, "erro": erro}), 400
+        proxima = (db.session.query(func.max(ColaboradorPlanta.ordem)).scalar() or 0) + 1
+        db.session.add(ColaboradorPlanta(nome=nome, area=area, lider=lider, ordem=proxima))
+        db.session.commit()
+        return jsonify({"ok": True, **_colab_payload()})
+
+    @app.route("/planta-360/colaboradores/<int:cid>", methods=["POST"])
+    @login_required
+    def planta360_colab_editar(cid):
+        _colab_exigir_edicao()
+        c = db.session.get(ColaboradorPlanta, cid) or abort(404)
+        erro, nome, area, lider = colab_mod.validar(request.get_json(silent=True) or {})
+        if erro:
+            return jsonify({"ok": False, "erro": erro}), 400
+        c.nome, c.area, c.lider = nome, area, lider
+        db.session.commit()
+        return jsonify({"ok": True, **_colab_payload()})
+
+    @app.route("/planta-360/colaboradores/<int:cid>/remover", methods=["POST"])
+    @login_required
+    def planta360_colab_remover(cid):
+        _colab_exigir_edicao()
+        c = db.session.get(ColaboradorPlanta, cid) or abort(404)
+        db.session.delete(c)
+        db.session.commit()
+        return jsonify({"ok": True, **_colab_payload()})
+
+    @app.route("/planta-360/colaboradores/restaurar", methods=["POST"])
+    @login_required
+    def planta360_colab_restaurar():
+        _colab_exigir_edicao()
+        colab_mod.semear_inicial(db, ColaboradorPlanta)
+        return jsonify({"ok": True, **_colab_payload()})
 
     @app.route("/planta-360/status.json")
     @login_required
