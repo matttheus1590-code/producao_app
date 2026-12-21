@@ -32,7 +32,16 @@
           <label class="form-label small text-muted mb-1">
             Senha {% if usuario %}<span class="text-muted">(deixe em branco para manter a atual)</span>{% endif %}
           </label>
-          <input type="password" class="form-control" name="senha" {{ 'required' if not usuario else '' }}>
+          {# Olho (21/12/2026): mostra o que está sendo digitado. A senha JÁ SALVA não dá pra exibir — o sistema só guarda o
+             "embaralhado" (hash), por segurança. autocomplete="new-password" impede o navegador de preencher aqui a senha
+             que ele guardou (o que parecia ser a senha do usuário e, ao salvar, a trocaria sem querer). #}
+          <div class="input-group">
+            <input type="password" class="form-control" name="senha" id="campoSenha" autocomplete="new-password"
+                   placeholder="{{ 'em branco = manter a senha atual' if usuario else '' }}" {{ 'required' if not usuario else '' }}>
+            <button type="button" class="btn btn-outline-secondary" id="btnVerSenha" title="Mostrar / ocultar o que está digitado" aria-label="Mostrar ou ocultar a senha digitada">
+              <i class="bi bi-eye"></i>
+            </button>
+          </div>
         </div>
 
         <div class="col-md-3">
@@ -100,6 +109,17 @@
 {% endblock %}
 
 {% block scripts %}
+<script>
+(function () {
+  var campo = document.getElementById("campoSenha"), btn = document.getElementById("btnVerSenha");
+  if (!campo || !btn) return;
+  btn.addEventListener("click", function () {
+    var ver = campo.type === "password";
+    campo.type = ver ? "text" : "password";
+    btn.innerHTML = '<i class="bi bi-eye' + (ver ? '-slash' : '') + '"></i>';
+  });
+})();
+</script>
 <script>
   (function () {
     const campoRole = document.getElementById("campoRole");
