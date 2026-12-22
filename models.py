@@ -475,6 +475,7 @@ def semanas_pcp_agrupadas(inicio=(2026, 1), fim=(2027, 12), hoje=None):
     while (ano, mes) <= (fa, fm):
         sem = semanas_pcp_do_mes(ano, mes)
         grupos.append({
+            "ano": ano,
             "titulo": f"{_MESES_EXT_PCP[mes - 1]}/{str(ano)[2:]} — {len(sem)} semanas",
             "semanas": [
                 {"valor": f"SEMANA {n:02d} / {_MESES_ABREV_PCP[mes - 1]} / {ano}",

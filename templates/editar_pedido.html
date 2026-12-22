@@ -150,7 +150,12 @@
           </div>
           <div class="ep-data">
             <label class="form-label">⏳ Liberação prevista (PCP)</label>
-            <input type="date" class="form-control" name="liberacao_prevista" id="epDtPrevista" value="{{ (it0.liberacao_prevista or '') if it0 else '' }}">
+            {#- Pedido do Bruno (22/12/2026): "deixe somente 2027" na liberação prevista e no planejamento semanal.
+                Pedido antigo com data fora de 2027 continua abrindo/salvando (o limite se alarga até o valor já gravado). -#}
+            {% set lp_atual = ((it0.liberacao_prevista or '')|string) if it0 else '' %}
+            <input type="date" class="form-control" name="liberacao_prevista" id="epDtPrevista" value="{{ lp_atual }}"
+                   min="{{ lp_atual if lp_atual and lp_atual < '2027-01-01' else '2027-01-01' }}"
+                   max="{{ lp_atual if lp_atual and lp_atual > '2027-12-31' else '2027-12-31' }}">
             <div class="ep-data-hint" id="hintPrevista"></div>
           </div>
           <div class="ep-data">
@@ -163,7 +168,7 @@
             <select class="form-select" name="planejamento_semanal" id="epSemana">
               <option value="">—</option>
               {% set semana_atual = it0.planejamento_semanal if it0 else '' %}
-              {{ opcoes_semanas(GO_SEMANAS_PCP_GRUPOS, semana_atual) }}
+              {{ opcoes_semanas(GO_SEMANAS_PCP_GRUPOS, semana_atual, ano=2027) }}
             </select>
             <div class="ep-data-hint" id="hintSemana">semanas de domingo a sábado</div>
           </div>
