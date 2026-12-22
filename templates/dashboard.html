@@ -997,16 +997,8 @@ document.addEventListener("click", function (ev) {
 })();
 </script>
 <script>
-// Filtros dinâmicos (23/10/2026): selects, datas/meses e o interruptor de
-// atrasados aplicam sozinhos ao mudar; campos de texto continuam por Enter/
-// botão Filtrar.
-(function() {
-  const f = document.getElementById("formFiltrosListagem");
-  if (!f) return;
-  f.querySelectorAll("select, input[type=date], input[type=month], input[type=checkbox]:not(.ms-chk):not(.mm-chk-ano)").forEach(function(el) {
-    el.addEventListener("change", function() { f.requestSubmit(); });
-  });
-})();
+// Filtros (Bruno, 22/12/2026): a página só atualiza quando clicar em "Filtrar" (ou Enter num campo de texto) —
+// antes os campos aplicavam sozinhos ao mudar. Nada a fazer aqui de propósito.
 </script>
 <script>
 (function() {
@@ -1119,8 +1111,7 @@ document.addEventListener("click", function (ev) {
     chks.forEach(function (c) { c.addEventListener("change", function () { alterado = true; atualizar(); }); });
     box.querySelector("[data-ms-todos]").addEventListener("click", function () { chks.forEach(function (c) { c.checked = true; }); alterado = true; atualizar(); });
     box.querySelector("[data-ms-limpar]").addEventListener("click", function () { chks.forEach(function (c) { c.checked = false; }); alterado = true; atualizar(); });
-    // aplica o filtro ao fechar a lista (depois de marcar quantas opções quiser)
-    box.addEventListener("hidden.bs.dropdown", function () { if (alterado) { alterado = false; var f = box.closest("form"); if (f) f.requestSubmit(); } });
+    // não aplica ao fechar a lista: a página só atualiza no botão "Filtrar" (pedido do Bruno, 22/12/2026)
     atualizar();
   });
 })();
@@ -1451,9 +1442,7 @@ tr.linha-retorno > td { animation: lr-pisca 3.2s ease-out 1; }
       alterado = true; atualizar();
     });
     box.querySelector("[data-mm-limpar]").addEventListener("click", function () { sel = {}; alterado = true; atualizar(); });
-    box.addEventListener("hidden.bs.dropdown", function () {
-      if (alterado) { alterado = false; var f = box.closest("form"); if (f) f.requestSubmit(); }
-    });
+    // não aplica ao fechar o seletor: a página só atualiza no botão "Filtrar" (pedido do Bruno, 22/12/2026)
     atualizar();
   });
 })();

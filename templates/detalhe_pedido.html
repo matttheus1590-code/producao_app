@@ -30,6 +30,13 @@
 {% endmacro %}
 
 {% block content %}
+<style>
+.pg-hero-ids { display: flex; flex-wrap: wrap; gap: .5rem; margin: .15rem 0 .55rem; }
+.pg-hero-id { display: flex; flex-direction: column; min-width: 9rem; padding: .3rem .7rem; border-radius: .55rem; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22); line-height: 1.25; }
+.pg-hero-id span { font-size: .66rem; text-transform: uppercase; letter-spacing: .05em; opacity: .8; }
+.pg-hero-id b { font-size: .95rem; font-weight: 700; word-break: break-word; }
+.pg-hero-id em { font-style: normal; font-weight: 400; opacity: .6; font-size: .85rem; }
+</style>
 {% set GO = v.go %}
 {% set LG = v.logi %}
 {% set uf_txt = v.uf %}
@@ -47,6 +54,13 @@
           <span class="badge pg-hero-pri pg-pri-{{ pri_cor }}">{{ {'ALTA': '🔥', 'MÉDIA': '⚖️', 'MEDIA': '⚖️', 'BAIXA': '🌿'}.get((pedido.prioridade or '')|upper, '🏷️') }} Prioridade {{ (pedido.prioridade or "—") | lower }}</span>
         </div>
         <div class="pg-hero-cliente">🏢 {{ pedido.cliente }}</div>
+        {# Dados do cliente/pedido no topo (Bruno, 22/12/2026): CNPJ, proposta, pedido de compra e contrato (este só quando houver). #}
+        <div class="pg-hero-ids">
+          {% if pedido.cnpj %}<div class="pg-hero-id" title="CNPJ do cliente"><span>🪪 CNPJ</span><b>{{ pedido.cnpj }}</b></div>{% endif %}
+          <div class="pg-hero-id" title="Número da proposta comercial"><span>📝 Proposta</span><b>{% if GO and GO.go_proposta %}{{ GO.go_proposta }}{% else %}<em>não informada</em>{% endif %}</b></div>
+          <div class="pg-hero-id" title="Número do pedido de compra do cliente"><span>🛒 Pedido de compra</span><b>{% if GO and GO.go_pedido_compra_cliente %}{{ GO.go_pedido_compra_cliente }}{% else %}<em>não informado</em>{% endif %}</b></div>
+          {% if GO and GO.go_contrato %}<div class="pg-hero-id" title="Número do contrato"><span>📑 Contrato</span><b>{{ GO.go_contrato }}</b></div>{% endif %}
+        </div>
         <div class="dp-chips pg-hero-chips">
           {% if pedido.vendedor %}<span class="dp-chip" title="Vendedor">👤 {{ pedido.vendedor }}</span>{% endif %}
           {% if pedido.frete %}<span class="dp-chip dp-chip-frete-{{ pedido.frete | lower }}" title="Modalidade de frete">{{ '🚢' if pedido.frete == 'CIF' else ('🚚' if pedido.frete == 'FOB' else '📦') }} Frete {{ pedido.frete }}</span>{% endif %}

@@ -44,3 +44,10 @@ def test_filtro_varias_semanas(app):
     assert "CLI TRES" in h and "CLI UM" not in h and "CLI DOIS" not in h
     # seletor de várias semanas na tela
     assert 'class="form-check-input ms-chk" value="' + S1 + '"' in h
+
+
+def test_filtros_so_aplicam_no_botao_filtrar(app):
+    c = app.test_client(); entrar(c, "t_admin")
+    h = c.get("/").get_data(as_text=True)
+    assert "requestSubmit" not in h
+    assert 'title="Aplicar filtros"' in h
