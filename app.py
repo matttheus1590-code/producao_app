@@ -15416,7 +15416,8 @@ def _central_logistica(pedidos, info, painel_log, filtros, fc, ve_custos, hoje=N
             pe["max_dias"] = max(pe["max_dias"], i["dias_atraso"])
         elif i["situacao"] == "risco":
             pe["risco"] += 1
-        if p.go_data_pedido_expedido == hoje and _expedicao_com_evidencia(p):
+        if (p.go_data_pedido_expedido == hoje and _expedicao_com_evidencia(p)
+                and not _expedicao_so_previsao(p, p.go_data_pedido_expedido, p.go_transportadora.nome if p.go_transportadora else None, hoje)):
             expedidos_hoje += 1
         if p.go_custo_frete_previsto:
             custo_prev += p.go_custo_frete_previsto
@@ -15807,6 +15808,8 @@ def _kanban_expedicao():
         expedido_hoje = go.go_data_pedido_expedido == hoje
         if expedido_hoje and not _expedicao_com_evidencia(go):
             expedido_hoje = False  # só liberado p/ coleta (sem NF): continua parado no board, não "expedido hoje"
+        elif expedido_hoje and _expedicao_so_previsao(go, go.go_data_pedido_expedido, go.go_transportadora.nome if go.go_transportadora else None, hoje):
+            expedido_hoje = False  # data de hoje sem transportadora = previsão (22/12/2026): segue "aguardando coleta"
         elif go.go_data_pedido_expedido and not expedido_hoje:
             continue  # expedido em dia anterior — some do board, como hoje
 
@@ -16131,6 +16134,20 @@ def _expedicao_com_evidencia(go):
     return bool(go.go_numero_nf or go.go_data_emissao_nf)
 
 
+def _expedicao_so_previsao(go, exp_data, transportadora, hoje=None):
+    """DATA DE EXPEDIÇÃO QUE AINDA É SÓ PREVISÃO (Bruno, 22/12/2026: DELP 1109 e PIPEWAY 1139 apareceram como
+    "expedido hoje" + OTD positivo, mas o material não saiu). A Logística pode lançar a data de saída antes da
+    saída de fato — o 1109 veio com 22/12 já na sincronização de 21/12 à noite. Sem transportadora nenhuma e com
+    a data de hoje (ou futura), não dá pra afirmar que saiu: fica como "a confirmar" e só vira expedição de fato
+    quando a data já passou ou há transportadora. Embarque/baixa lançados à mão no site (decisão da pessoa) valem."""
+    if not exp_data:
+        return False
+    if go.go_embarque_manual_em or go.go_baixa_manual_em:
+        return False
+    hoje = hoje or _hoje_brt()
+    return exp_data >= hoje and not transportadora
+
+
 def _expedidos_recentes_painel(hoje=None, janela_dias=2):
     """Aviso do Painel (Radar operacional): o que saiu da Expedição hoje e
     ontem. Regra do Bruno (09/11/2026): a data de expedição vem SÓ da
@@ -16151,6 +16168,7 @@ def _expedidos_recentes_painel(hoje=None, janela_dias=2):
     por_dia = {d: [] for d in datas}
     nao_confirmados = []
     liberados_sem_expedicao = []  # tem "data de expedição", mas sem NF: foi só liberado p/ coleta, não expedido
+    a_confirmar = []  # data de expedição de hoje/futura, sem transportadora: previsão, ainda não é saída confirmada
 
     # ---- PARTES do pedido (Bruno, 17/11/2026: "esse pedido é 1033/2"): a Operação pode ter a linha pelo nº base
     # ("1033") enquanto a Produção/Logística trabalham com a parte ("1033/2"). O aviso mostra a PARTE que de fato
@@ -16208,6 +16226,10 @@ def _expedidos_recentes_painel(hoje=None, janela_dias=2):
                 if not (nfs_r or _expedicao_com_evidencia(go)):
                     liberados_sem_expedicao.append(rid)  # sem NF: liberação p/ coleta, não expedição
                     continue
+                transp_r = logistica_api._texto(r.get("transportadora")) or (go.go_transportadora.nome if go.go_transportadora else None)
+                if _expedicao_so_previsao(go, exp_r, transp_r, hoje):
+                    a_confirmar.append(rid)
+                    continue
                 por_dia[exp_r].append({
                     "id": go.id,
                     "liberacao_efetiva": (liberacao_pcp.get(rid) or {}).get("efetiva"),
@@ -16251,6 +16273,11 @@ def _expedidos_recentes_painel(hoje=None, janela_dias=2):
         if not _expedicao_com_evidencia(go):
             liberados_sem_expedicao.append(rotulo or go.pedido_venda or str(go.id))
             continue
+        transp_nome = (m.get("go_transportadora_nome") if (configurado and not go.go_baixa_manual_em and m) else None) \
+            or (go.go_transportadora.nome if go.go_transportadora else None)
+        if _expedicao_so_previsao(go, exp_data, transp_nome, hoje):
+            a_confirmar.append(rotulo or go.pedido_venda or str(go.id))
+            continue
         efetiva = (liberacao_pcp.get(rotulo) or liberacao_pcp.get(chave_pv) or {}).get("efetiva") or go.go_data_efetiva_liberacao_pcp
         valor = go.go_valor_pedido_operacao or 0.0
         if pr_parte is not None and pr_parte.valor_total:
@@ -16280,6 +16307,7 @@ def _expedidos_recentes_painel(hoje=None, janela_dias=2):
         "ultimo_sync": st["ultimo_sucesso"],
         "nao_confirmados": nao_confirmados,
         "liberados_sem_expedicao": sorted(set(liberados_sem_expedicao)),
+        "a_confirmar": sorted(set(a_confirmar)),
         "data_hoje": hoje, "data_ontem": ontem,
     }
 
