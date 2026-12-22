@@ -13307,9 +13307,15 @@ def _filtrar_pedidos(args):
     mes_inclusao = args.get("mes_inclusao", "").strip()
     mes_entrega_cliente = args.get("mes_entrega_cliente", "").strip()
     sem_planejamento_semanal = args.get("sem_planejamento_semanal", "").strip()
+    # Modalidade de frete (Bruno, 22/12/2026): CIF, FOB… — várias de uma vez, separadas por vírgula (como Estação/Região).
+    frete = args.get("frete", "").strip()
 
     if cliente:
         query = query.filter(Pedido.cliente.ilike(f"%{cliente}%"))
+    if frete:
+        fretes_sel = [f.upper() for f in _lista_filtro(frete)]
+        if fretes_sel:
+            query = query.filter(func.upper(func.trim(Pedido.frete)).in_(fretes_sel))
     if estacao:
         query = query.filter(Pedido.itens.any(ItemPedido.estacao.in_(_lista_filtro(estacao))))
     if vendedor:
@@ -13345,7 +13351,8 @@ def _filtrar_pedidos(args):
         if predicados:
             query = query.filter(or_(*predicados))
     if planejamento_semanal:
-        query = query.filter(Pedido.itens.any(ItemPedido.planejamento_semanal == planejamento_semanal))
+        # Várias semanas de uma vez (Bruno, 22/12/2026): "SEMANA 01 / JAN / 2027,SEMANA 02 / JAN / 2027".
+        query = query.filter(Pedido.itens.any(ItemPedido.planejamento_semanal.in_(_lista_filtro(planejamento_semanal))))
     # Quadrante "Sem planejamento PCP" (pedido do Bruno, 21/09/2026, ao lado do
     # quadrante do mês seguinte): pedidos com pelo menos 1 item cujo
     # Planejamento semanal (PCP) ainda não foi preenchido — mesmo espírito dos
@@ -13392,6 +13399,7 @@ def _filtrar_pedidos(args):
         busca=busca,
         produto=produto,
         regiao=regiao,
+        frete=frete,
         data_inicio=data_inicio,
         data_fim=data_fim,
         atrasados=atrasados,
@@ -13428,6 +13436,7 @@ def _chips_filtros_listagem(filtros):
         ("status", "📌 Status", None, False),
         ("estacao", "🏭 Estação", None, False),
         ("regiao", "🗺️ Região", None, False),
+        ("frete", "🚚 Frete", None, False),
         ("produto", "📦 Produto", None, True),
         ("data_inicio", "📅 Incluído de", _data, True),
         ("data_fim", "📅 Incluído até", _data, True),
@@ -13446,7 +13455,7 @@ def _chips_filtros_listagem(filtros):
             continue
         if avancado and chave not in ("planejamento_semanal", "planejamento_mensal"):
             n_avancados += 1
-        if chave in ("status", "estacao", "regiao"):
+        if chave in ("status", "estacao", "regiao", "frete", "planejamento_semanal"):
             valor_txt = _texto_multi(valor)
         else:
             valor_txt = fmt(valor) if fmt else valor
@@ -13916,7 +13925,7 @@ def _linhas_listagem_geral(pedidos, args):
     os outros produtos do mesmo pedido que caem em semanas diferentes."""
     estacoes_sel = set(_lista_filtro(args.get("estacao", "")))
     produto = args.get("produto", "").strip().upper()
-    planejamento_semanal = args.get("planejamento_semanal", "").strip()
+    semanas_sel = set(_lista_filtro(args.get("planejamento_semanal", "")))
     planejamento_mensal = args.get("planejamento_mensal", "").strip()
     sem_planejamento_semanal = args.get("sem_planejamento_semanal", "").strip()
     meses_pcp_sel = _meses_filtro(planejamento_mensal) if planejamento_mensal else set()
@@ -13928,7 +13937,7 @@ def _linhas_listagem_geral(pedidos, args):
                 continue
             if produto and produto not in (item.descricao_produto or "").upper():
                 continue
-            if planejamento_semanal and item.planejamento_semanal != planejamento_semanal:
+            if semanas_sel and item.planejamento_semanal not in semanas_sel:
                 continue
             # Quadrante "Sem planejamento PCP" — estreita pra só os itens sem
             # Planejamento semanal (PCP) preenchido, mesmo raciocínio do
@@ -18936,7 +18945,9 @@ def _texto_filtros_operacao(filtros, extra=None):
     if filtros.get("data_inicio") or filtros.get("data_fim"):
         partes.append(f'Incluído: {filtros.get("data_inicio") or "..."} a {filtros.get("data_fim") or "..."}')
     if filtros.get("planejamento_semanal"):
-        partes.append(f'Planejamento semanal PCP: {filtros["planejamento_semanal"]}')
+        partes.append(f'Planejamento semanal PCP: {_texto_multi(filtros["planejamento_semanal"])}')
+    if filtros.get("frete"):
+        partes.append(f'Frete: {_texto_multi(filtros["frete"])}')
     if filtros.get("planejamento_mensal"):
         partes.append(f'Planejamento mensal PCP: {_texto_meses_filtro(filtros["planejamento_mensal"])}')
     for chave, rotulo in (("inclusao_meses", "Mês de inclusão"), ("nf_meses", "Mês da NF emitida"),
