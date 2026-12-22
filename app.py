@@ -13808,6 +13808,16 @@ class _LinhaListagemGeral:
         return self.item.planejamento_semanal
 
     @property
+    def dias_prazo_previsto(self):
+        """Dias entre a data solicitada pelo cliente e a liberação prevista (PCP) deste item
+        (pedido do Bruno, 22/12/2026: coluna "atraso ou antecipação previsto"):
+        positivo = a liberação está prevista ANTES do prazo (antecipação), negativo = DEPOIS (atraso),
+        0 = no prazo. None quando falta uma das duas datas."""
+        if not self.data_cliente or not self.item.liberacao_prevista:
+            return None
+        return (self.data_cliente - self.item.liberacao_prevista).days
+
+    @property
     def venda_total_pedido(self):
         """Soma o custo de TODOS os itens do pedido (não só deste produto) —
         reaproveita Pedido.valor_total, que já faz exatamente essa soma."""
@@ -13948,6 +13958,7 @@ SORT_KEYS_LISTAGEM_GERAL = {
     "vendedor": lambda l: (l.vendedor or "").upper() or None,
     "data_inclusao": lambda l: l.data_inclusao_pedido,
     "data_cliente": lambda l: l.data_cliente,
+    "dias_prazo_previsto": lambda l: l.dias_prazo_previsto,
     "prioridade": lambda l: PRIORIDADE_OPCOES.index(l.prioridade) if l.prioridade in PRIORIDADE_OPCOES else None,
     "produto": lambda l: (l.descricao_produto or "").upper() or None,
     "quantidade": lambda l: l.quantidade,
@@ -24582,6 +24593,7 @@ def _linhas_export_listagem_geral(linhas, inspecoes_rdim):
         "Liberação prevista", "Liberação real", "Liberação faturamento",
         "Planejamento semanal (PCP)", "Mês de referência (Planej. semanal)",
         "Dias (negativo = atrasado)",
+        "Atraso/antecipação prevista (dias; negativo = atraso)",
     ]
     linhas_export = []
     for l in linhas:
@@ -24622,6 +24634,7 @@ def _linhas_export_listagem_geral(linhas, inspecoes_rdim):
             l.planejamento_semanal or "",
             mes_referencia,
             dias_atraso if dias_atraso is not None else "",
+            l.dias_prazo_previsto if l.dias_prazo_previsto is not None else "",
         ])
     return cabecalho, linhas_export
 

@@ -600,6 +600,7 @@ document.addEventListener("click", function (ev) {
       <col style="width:100px">
       <col style="width:100px">
       <col style="width:100px">
+      <col style="width:118px">
       <col style="width:150px">
       <col style="width:90px">
       <col style="width:240px">
@@ -624,6 +625,7 @@ document.addEventListener("click", function (ev) {
         {{ sort_th("Data inclusão", "data_inclusao", "dashboard", sort, dir_ordenacao, filtros) }}
         {{ sort_th("Data solic. cliente", "data_cliente", "dashboard", sort, dir_ordenacao, filtros) }}
         {{ sort_th("Liberação prevista", "liberacao_prevista", "dashboard", sort, dir_ordenacao, filtros) }}
+        {{ sort_th("Atraso / antecipação prevista (dias entre a data solicitada e a liberação prevista)", "dias_prazo_previsto", "dashboard", sort, dir_ordenacao, filtros) }}
         {{ sort_th("Liberação real", "liberacao_real", "dashboard", sort, dir_ordenacao, filtros) }}
         {{ sort_th("Planej. semanal", "planejamento_semanal", "dashboard", sort, dir_ordenacao, filtros) }}
         {{ sort_th("Prioridade", "prioridade", "dashboard", sort, dir_ordenacao, filtros) }}
@@ -679,6 +681,13 @@ document.addEventListener("click", function (ev) {
         <td>{{ l.data_inclusao_pedido.strftime("%d/%m/%Y") if l.data_inclusao_pedido else "—" }}</td>
         <td>{{ l.data_cliente.strftime("%d/%m/%Y") if l.data_cliente else "—" }}</td>
         <td>{{ l.liberacao_prevista.strftime("%d/%m/%Y") if l.liberacao_prevista else "—" }}</td>
+        {% set dpp = l.dias_prazo_previsto %}
+        <td class="text-nowrap" title="Data solicitada pelo cliente menos liberação prevista (PCP)">
+          {%- if dpp is none %}—
+          {%- elif dpp < 0 %}<span class="text-danger fw-semibold">{{ -dpp }} d atraso</span>
+          {%- elif dpp == 0 %}<span class="text-muted">no prazo</span>
+          {%- else %}<span class="text-success fw-semibold">{{ dpp }} d antecip.</span>{% endif -%}
+        </td>
         <td>{{ l.liberacao_real.strftime("%d/%m/%Y") if l.liberacao_real else "—" }}</td>
         <td class="text-truncate" title="{{ l.planejamento_semanal or '' }}">{{ l.planejamento_semanal or "—" }}</td>
         <td><span class="badge bg-{{ PRIORIDADE_CORES.get(l.prioridade, 'secondary') }}">{{ l.prioridade or "—" }}</span></td>
@@ -692,7 +701,7 @@ document.addEventListener("click", function (ev) {
         {% if ve_pd_qualidade_custos %}<td>{{ rdim_status_item(l.item, inspecoes_rdim, RDIM_RESULTADO_CORES, RDIM_RESULTADO_LABELS) }}</td>{% endif %}
       </tr>
       {% else %}
-      <tr><td colspan="{{ 22 if ve_pd_qualidade_custos else 21 }}" class="text-center text-muted py-4">Nenhum pedido encontrado.</td></tr>
+      <tr><td colspan="{{ 23 if ve_pd_qualidade_custos else 22 }}" class="text-center text-muted py-4">Nenhum pedido encontrado.</td></tr>
       {% endfor %}
     </tbody>
   </table>
